@@ -19,7 +19,7 @@ from homeassistant.helpers.storage import Store
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
-from .client import Client, ModbusTimeoutError, TimeoutPhase
+from .client import Client, ModbusReadError, ModbusTimeoutError, TimeoutPhase
 from .const import (
     CONF_MIGRATED_ENERGY_FLOOR, CONF_SERIAL_NUMBER, CONF_TRANSPORT, DOMAIN,
     LOCAL_MODBUS, MIGRATION_PREFLIGHT, POLL_INTERVAL,
@@ -184,6 +184,8 @@ def _log_failure(phase, error):
     detail = type(error).__name__
     if isinstance(error, ModbusTimeoutError):
         detail += f": {error.location}"
+    elif isinstance(error, ModbusReadError):
+        detail += f": {error.diagnostic}"
     _LOGGER.warning("Production migration stopped during %s (%s)", phase, detail)
 
 

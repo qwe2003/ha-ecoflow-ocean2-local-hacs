@@ -199,3 +199,15 @@ class Ocean2CoordinatorTest(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("private diagnostic detail", str(error.exception))
                 self.assertTrue(error.exception.__suppress_context__)
         self.store.async_save.assert_not_awaited()
+
+    async def test_every_failed_poll_logs_fixed_code_and_phase(self):
+        coordinator = await self.setup_coordinator()
+        self.client.read.side_effect = OSError("private endpoint and response")
+        with self.assertLogs(coordinator_module.__name__, level="WARNING") as logs:
+            for _ in range(2):
+                with self.assertRaisesRegex(_UpdateFailed, "io_error, telemetry read"):
+                    await coordinator._async_update_data()
+                coordinator.last_update_success = False
+        self.assertEqual(len(logs.output), 2)
+        self.assertTrue(all("io_error, telemetry read" in line for line in logs.output))
+        self.assertNotIn("private endpoint and response", "\n".join(logs.output))

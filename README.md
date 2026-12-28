@@ -7,7 +7,7 @@ integration. Back up Home Assistant before changing an existing installation.
 
 ## Status
 
-Version 0.5.0a6 is a locally built migration candidate. Earlier versions ran
+Version 0.5.0a7 is a locally built migration candidate. Earlier versions ran
 in isolated Home Assistant instances with a simulator. Hardware register
 responses were checked separately with a 30-minute read-only field test.
 Independent energy acceptance remains outstanding.
@@ -32,6 +32,12 @@ Setup takes over the verified connection and uses that first sample.
 The TCP connection and each FC03 request have a five-second timeout. Each
 new connection waits one second after identifying the inverter before
 the first power request. The runtime polling interval is 60 seconds.
+At the start of each poll, a connection with a recorded socket error, EOF,
+or closing transport is discarded before reading. The same scheduled
+poll opens one new connection and verifies the device identity. A failure
+after a request starts ends the poll and the next attempt occurs on the
+normal schedule. Each failed poll logs its phase and a diagnostic code
+without addresses, serial numbers, or response bytes.
 
 ## HACS
 

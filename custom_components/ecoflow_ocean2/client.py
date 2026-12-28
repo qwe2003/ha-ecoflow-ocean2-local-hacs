@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import asyncio
 from asyncio import sleep
-from contextlib import suppress
 from enum import Enum
+from errno import errorcode
+import logging
 import math
 import struct
 
@@ -21,6 +22,7 @@ _IDENTITY_SETTLE_DELAY = 1
 _HEADER = struct.Struct(">HHHB")
 _REQUEST = struct.Struct(">HHHBBHH")
 _POWER = struct.Struct(">ffffH")
+_LOGGER = logging.getLogger(__name__)
 
 
 class ModbusError(OSError):
@@ -45,6 +47,45 @@ class ExchangeStage(Enum):
     SEND = "request send"
     HEADER = "waiting for MBAP header"
     PAYLOAD = "waiting for response payload"
+    VALIDATION = "response validation"
+
+
+class FailureCode(Enum):
+    """Fixed diagnostic codes independent of the endpoint and response bytes."""
+
+    SOCKET = "socket_io"
+    EOF = "peer_closed"
+    HEADER = "invalid_mbap_header"
+    LENGTH = "invalid_mbap_length"
+    EXCEPTION = "modbus_exception"
+    FC03 = "invalid_fc03_response"
+    POWER = "nonfinite_power"
+    SOC = "invalid_state_of_charge"
+
+
+class ModbusReadError(ModbusError):
+    """A read failed with a protocol or transport diagnostic safe to log."""
+
+    def __init__(
+        self, code: FailureCode, phase: TimeoutPhase | None,
+        stage: ExchangeStage | None = None, *, socket_error: OSError | None = None,
+        message: str | None = None,
+    ) -> None:
+        self.code = code
+        self.phase = phase
+        self.stage = stage
+        self.socket_code = errorcode.get(socket_error.errno) if socket_error else None
+        super().__init__(message or self.diagnostic)
+
+    @property
+    def diagnostic(self) -> str:
+        """Return fixed labels and, for socket errors, a system errno name."""
+        parts = [self.code.value, self.phase.value if self.phase else "FC03"]
+        if self.stage is not None:
+            parts.append(self.stage.value)
+        if self.socket_code is not None:
+            parts.append(self.socket_code)
+        return ", ".join(parts)
 
 
 class ModbusTimeoutError(asyncio.TimeoutError):
@@ -82,6 +123,7 @@ class Client:
         async with self._lock:
             phase = TimeoutPhase.POWER
             try:
+                await self._discard_closed_connection()
                 if self._connection is None:
                     phase = TimeoutPhase.CONNECT
                     self._connection = await asyncio.wait_for(
@@ -97,9 +139,12 @@ class Client:
                 raw = await self._read_block(*_POWER_BLOCK, phase=phase)
                 house, grid, solar, battery_power, soc = _POWER.unpack(raw)
                 if not all(map(math.isfinite, (house, grid, solar, battery_power))):
-                    raise ModbusError("Non-finite power value")
+                    raise ModbusReadError(FailureCode.POWER, phase, ExchangeStage.VALIDATION)
                 if soc > 100:
-                    raise ModbusError("System state of charge is outside 0–100 percent")
+                    raise ModbusReadError(
+                        FailureCode.SOC, phase, ExchangeStage.VALIDATION,
+                        message="System state of charge is outside 0–100 percent",
+                    )
                 return {
                     "house": house,
                     "grid": grid,
@@ -112,9 +157,12 @@ class Client:
                 if isinstance(err, ModbusTimeoutError):
                     raise
                 raise ModbusTimeoutError(phase) from None
-            except (OSError, asyncio.CancelledError):
+            except (ModbusError, asyncio.CancelledError):
                 await self._close_connection()
                 raise
+            except OSError as err:
+                await self._close_connection()
+                raise ModbusReadError(FailureCode.SOCKET, phase, socket_error=err) from None
 
     async def read_auxiliary(self, modules: bool) -> dict[str, float]:
         """Only for opted-in laboratory tests on an already verified connection."""
@@ -142,14 +190,30 @@ class Client:
         async with self._lock:
             await self._close_connection()
 
+    async def _discard_closed_connection(self) -> None:
+        """Discard a transport already known to be down before sending FC03."""
+        if self._connection is None:
+            return
+        reader, writer = self._connection
+        if reader.exception() is not None or reader.at_eof() or writer.is_closing():
+            _LOGGER.debug("Replacing closed Modbus TCP connection before scheduled read")
+            await self._close_connection()
+
     async def _close_connection(self) -> None:
         if self._connection is None:
             return
         _, writer = self._connection
         self._connection = None
         writer.close()
-        with suppress(OSError, asyncio.TimeoutError):
+        try:
             await asyncio.wait_for(writer.wait_closed(), _CLOSE_TIMEOUT)
+        except asyncio.TimeoutError:
+            writer.transport.abort()
+        except asyncio.CancelledError:
+            writer.transport.abort()
+            raise
+        except OSError:
+            pass
 
     async def _read_block(
         self, address: int, count: int, *, phase: TimeoutPhase | None = None
@@ -180,9 +244,13 @@ class Client:
                 await reader.readexactly(_HEADER.size)
             )
             if (transaction, protocol, unit) != (self._transaction, 0, _UNIT_ID):
-                raise ModbusError("Invalid Modbus TCP header")
+                raise ModbusReadError(
+                    FailureCode.HEADER, phase, stage, message="Invalid Modbus TCP header"
+                )
             if length not in (3, response_length):
-                raise ModbusError("Unexpected Modbus response length")
+                raise ModbusReadError(
+                    FailureCode.LENGTH, phase, stage, message="Unexpected Modbus response length"
+                )
             stage = ExchangeStage.PAYLOAD
             return await reader.readexactly(length - 1)
 
@@ -192,13 +260,22 @@ class Client:
             if phase is None:
                 raise
             raise ModbusTimeoutError(phase, stage) from None
-        except asyncio.IncompleteReadError as exc:
-            raise ModbusError("Incomplete Modbus response") from exc
+        except asyncio.IncompleteReadError:
+            raise ModbusReadError(FailureCode.EOF, phase, stage) from None
+        except ModbusReadError:
+            raise
+        except OSError as err:
+            raise ModbusReadError(
+                FailureCode.SOCKET, phase, stage, socket_error=err
+            ) from None
 
         if len(payload) == 2 and payload[0] == (_READ_HOLDING_REGISTERS | 0x80):
-            raise ModbusError(f"Modbus exception code 0x{payload[1]:02x}")
+            raise ModbusReadError(
+                FailureCode.EXCEPTION, phase, ExchangeStage.VALIDATION,
+                message=f"Modbus exception code 0x{payload[1]:02x}",
+            )
         if len(payload) != response_length - 1 or payload[:2] != bytes(
             (_READ_HOLDING_REGISTERS, byte_count)
         ):
-            raise ModbusError("Invalid FC03 response")
+            raise ModbusReadError(FailureCode.FC03, phase, ExchangeStage.VALIDATION)
         return payload[2:]

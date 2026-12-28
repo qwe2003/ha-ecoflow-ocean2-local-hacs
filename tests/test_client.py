@@ -1,11 +1,12 @@
 """Exercise the client against a loopback Modbus TCP server."""
 
 import asyncio
+from errno import ECONNREFUSED
 import importlib.util
 import struct
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 
 _CLIENT_PATH = (
@@ -36,6 +37,7 @@ class ClientTest(unittest.IsolatedAsyncioTestCase):
         self.connections = []
         self.handlers = []
         self.alter_next_response = None
+        self.close_after_response = False
         patch_sleep = patch.object(client_module, "sleep", new_callable=AsyncMock)
         self.settle = patch_sleep.start()
         self.addCleanup(patch_sleep.stop)
@@ -77,6 +79,9 @@ class ClientTest(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(0)
                 writer.write(response[4:])
                 await writer.drain()
+                if self.close_after_response:
+                    self.close_after_response = False
+                    return
         except (asyncio.IncompleteReadError, ConnectionError):
             pass
         finally:
@@ -208,6 +213,54 @@ class ClientTest(unittest.IsolatedAsyncioTestCase):
         await self.client.close()
         self.assertEqual(await self.client.read(), _EXPECTED)
         self.assertEqual(self.requests[-2:], [(2, 3, 40002, 12), (2, 4, 40519, 9)])
+
+    async def test_scheduled_read_reconnects_without_using_idle_closed_socket(self):
+        self.assertEqual(await self.client.read(), _EXPECTED)
+        reader, _ = self.client._connection
+        self.connections[0].close()
+        await self.connections[0].wait_closed()
+        self.assertEqual(await asyncio.wait_for(reader.read(1), 1), b"")
+        self.assertEqual(await self.client.read(), _EXPECTED)
+        self.assertEqual(
+            self.requests,
+            [(1, 1, 40002, 12), (1, 2, 40519, 9), (2, 3, 40002, 12), (2, 4, 40519, 9)],
+        )
+
+    async def test_incomplete_response_ends_poll_and_reports_where_peer_closed(self):
+        self.assertEqual(await self.client.read(), _EXPECTED)
+        self.alter_next_response = lambda frame: frame[:9]
+        self.close_after_response = True
+        with self.assertRaises(client_module.ModbusReadError) as error:
+            await self.client.read()
+        self.assertEqual(
+            error.exception.diagnostic, "peer_closed, power FC03, waiting for response payload"
+        )
+        self.assertEqual(self.requests[-1], (1, 3, 40519, 9))
+        self.assertEqual(len(self.connections), 1)
+        self.assertEqual(await self.client.read(), _EXPECTED)
+        self.assertEqual(self.requests[-2:], [(2, 4, 40002, 12), (2, 5, 40519, 9)])
+
+    async def test_connect_error_redacts_endpoint(self):
+        connect = AsyncMock(side_effect=OSError(ECONNREFUSED, "private endpoint"))
+        with patch.object(asyncio, "open_connection", connect):
+            with self.assertRaises(client_module.ModbusReadError) as error:
+                await self.client.read()
+        self.assertEqual(error.exception.diagnostic, "socket_io, TCP connect, ECONNREFUSED")
+        self.assertNotIn("private endpoint", str(error.exception))
+        self.assertTrue(error.exception.__suppress_context__)
+
+    async def test_close_aborts_transport_when_close_wait_exceeds_deadline(self):
+        async def wait_closed():
+            await asyncio.Event().wait()
+
+        writer = Mock()
+        writer.wait_closed = wait_closed
+        self.client._connection = (Mock(), writer)
+        with patch.object(client_module, "_CLOSE_TIMEOUT", 0.01):
+            await self.client.close()
+        writer.close.assert_called_once()
+        writer.transport.abort.assert_called_once()
+        self.assertIsNone(self.client._connection)
 
     async def test_accepts_zero_and_full_system_state_of_charge(self):
         await self.client.read()

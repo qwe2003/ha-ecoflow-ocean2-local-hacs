@@ -17,7 +17,7 @@ from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .client import Client, IdentityError, ModbusTimeoutError
+from .client import Client, IdentityError, ModbusError, ModbusReadError, ModbusTimeoutError
 from .const import (
     CONF_BATTERY_CAPACITY_KWH,
     CONF_MIGRATED_ENERGY_FLOOR,
@@ -125,18 +125,24 @@ class Ocean2Coordinator(DataUpdateCoordinator[dict[str, Union[int, float]]]):
         async with self._lock:
             if self._closed:
                 raise UpdateFailed("The local OCEAN 2 connection is closed")
+            phase = "telemetry read"
             try:
                 if self._initial_sample is None:
                     data = await self._client.read()
                     now = monotonic()
                 else:
+                    phase = "preflight sample validation"
                     data, now = self._initial_sample
                     self._initial_sample = None
                     if monotonic() - now >= MAX_SAMPLE_AGE:
                         raise ValueError("The OCEAN 2 preflight sample expired")
+                phase = "sample validation"
                 _validate_sample(data)
+                phase = "energy accounting"
                 totals = self._ledger.update(data, now)
+                phase = "energy storage"
                 await self._store.async_save(dict(totals))
+                phase = "sample publication"
                 data.update(totals)
                 if self.battery_capacity_kwh is not None:
                     data[ESTIMATED_REMAINING_ENERGY] = estimate_battery_energy(
@@ -159,12 +165,20 @@ class Ocean2Coordinator(DataUpdateCoordinator[dict[str, Union[int, float]]]):
                 self._extra.clear()
                 self._clear_sample_expiry()
                 self._last_sample = None
-                message = "Could not read local OCEAN 2 measurements"
                 if isinstance(err, IdentityError):
-                    message = "The device returned a different serial number"
+                    message = "identity_mismatch, identity FC03"
                 elif isinstance(err, ModbusTimeoutError):
-                    raise UpdateFailed(f"Modbus timeout during {err.location}") from None
-                raise UpdateFailed(message) from err
+                    message = f"Modbus timeout during {err.location}"
+                elif isinstance(err, ModbusReadError):
+                    message = err.diagnostic
+                elif isinstance(err, ModbusError):
+                    message = f"modbus_error, {phase}"
+                elif isinstance(err, ValueError):
+                    message = f"invalid_value, {phase}"
+                else:
+                    message = f"io_error, {phase}"
+                _LOGGER.warning("Local OCEAN 2 poll failed (%s)", message)
+                raise UpdateFailed(message) from None
             self._clear_sample_expiry()
             remaining = MAX_SAMPLE_AGE - (monotonic() - now)
             self._last_sample = now if remaining > 0 else None
