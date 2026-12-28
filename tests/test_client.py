@@ -5,7 +5,7 @@ import importlib.util
 import struct
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 
 _CLIENT_PATH = (
@@ -36,6 +36,9 @@ class ClientTest(unittest.IsolatedAsyncioTestCase):
         self.connections = []
         self.handlers = []
         self.alter_next_response = None
+        patch_sleep = patch.object(client_module, "sleep", new_callable=AsyncMock)
+        self.settle = patch_sleep.start()
+        self.addCleanup(patch_sleep.stop)
         self.server = await asyncio.start_server(self.handle_connection, "127.0.0.1", 0)
         self.addAsyncCleanup(self.stop_server)
         port = self.server.sockets[0].getsockname()[1]
@@ -95,6 +98,41 @@ class ClientTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(client_module.IdentityError):
             await self.client.read()
         self.assertEqual(self.requests, [(1, 1, 40002, 12)])
+        self.settle.assert_not_awaited()
+        self.assertEqual(await self.client.read(), _EXPECTED)
+        self.assertEqual(self.requests[-2:], [(2, 2, 40002, 12), (2, 3, 40519, 9)])
+
+    async def test_settles_after_identity_only_on_each_new_connection(self):
+        requests_at_settle = []
+
+        async def record_settle(delay):
+            requests_at_settle.append((delay, self.requests[-1]))
+
+        self.settle.side_effect = record_settle
+        self.assertEqual(await self.client.read(), _EXPECTED)
+        self.assertEqual(await self.client.read(), _EXPECTED)
+        await self.client.close()
+        self.assertEqual(await self.client.read(), _EXPECTED)
+        self.assertEqual(requests_at_settle, [(1, (1, 1, 40002, 12)), (1, (2, 4, 40002, 12))])
+        self.assertEqual(self.requests[-1], (2, 5, 40519, 9))
+
+    async def test_cancellation_during_settle_requires_fresh_identity(self):
+        entered_settle = asyncio.Event()
+        finish_settle = asyncio.Event()
+
+        async def block_settle(_delay):
+            entered_settle.set()
+            await finish_settle.wait()
+
+        self.settle.side_effect = block_settle
+        pending_read = asyncio.create_task(self.client.read())
+        self.addCleanup(pending_read.cancel)
+        await asyncio.wait_for(entered_settle.wait(), 1)
+        pending_read.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await pending_read
+        self.assertEqual(self.requests, [(1, 1, 40002, 12)])
+        finish_settle.set()
         self.assertEqual(await self.client.read(), _EXPECTED)
         self.assertEqual(self.requests[-2:], [(2, 2, 40002, 12), (2, 3, 40519, 9)])
 
@@ -115,14 +153,43 @@ class ClientTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(client_module.ModbusError, "exception code 0x02"):
             await self.client.read()
 
-    async def test_timeout_discards_connection(self):
+    async def test_connect_timeout_has_safe_phase_and_five_second_budget(self):
+        connect = AsyncMock(side_effect=asyncio.TimeoutError("private host details"))
+        with patch.object(asyncio, "open_connection", connect), patch.object(
+            asyncio, "wait_for", wraps=asyncio.wait_for
+        ) as wait_for:
+            with self.assertRaisesRegex(client_module.ModbusTimeoutError, "TCP connect") as error:
+                await self.client.read()
+        self.assertIs(error.exception.phase, client_module.TimeoutPhase.CONNECT)
+        self.assertNotIn("private host details", str(error.exception))
+        self.assertTrue(error.exception.__suppress_context__)
+        self.assertEqual(wait_for.call_args.args[1], 5)
+        self.assertEqual(self.requests, [])
+        self.settle.assert_not_awaited()
+
+    async def test_identity_timeout_discards_connection_before_power(self):
         self.alter_next_response = lambda _frame: None
         with patch.object(client_module, "_TIMEOUT", 0.1):
-            with self.assertRaises(asyncio.TimeoutError):
+            with self.assertRaisesRegex(client_module.ModbusTimeoutError, "identity FC03") as error:
                 await self.client.read()
+        self.assertIs(error.exception.phase, client_module.TimeoutPhase.IDENTITY)
         self.assertEqual(len(self.connections), 1)
+        self.assertEqual(self.requests, [(1, 1, 40002, 12)])
+        self.settle.assert_not_awaited()
         self.assertEqual(await self.client.read(), _EXPECTED)
         self.assertEqual(self.requests[-2:], [(2, 2, 40002, 12), (2, 3, 40519, 9)])
+
+    async def test_power_timeout_discards_connection_before_next_poll(self):
+        self.assertEqual(await self.client.read(), _EXPECTED)
+        self.alter_next_response = lambda _frame: None
+        with patch.object(client_module, "_TIMEOUT", 0.1):
+            with self.assertRaisesRegex(client_module.ModbusTimeoutError, "power FC03") as error:
+                await self.client.read()
+        self.assertIs(error.exception.phase, client_module.TimeoutPhase.POWER)
+        self.assertEqual(self.requests[-1], (1, 3, 40519, 9))
+        self.assertEqual(len(self.connections), 1)
+        self.assertEqual(await self.client.read(), _EXPECTED)
+        self.assertEqual(self.requests[-2:], [(2, 4, 40002, 12), (2, 5, 40519, 9)])
 
     async def test_close_releases_connection(self):
         self.assertEqual(await self.client.read(), _EXPECTED)

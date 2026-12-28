@@ -29,10 +29,11 @@ def load_component():
     with patch.dict(sys.modules, modules):
         migration = importlib.import_module(f"{package.__name__}.production_migration")
         plan = importlib.import_module(f"{package.__name__}.production_plan")
-        return migration, plan.COUNTERS
+        client = importlib.import_module(f"{package.__name__}.client")
+        return migration, plan.COUNTERS, client.TimeoutPhase
 
 
-migration, COUNTERS = load_component()
+migration, COUNTERS, TimeoutPhase = load_component()
 
 
 class ProductionMigrationTest(unittest.IsolatedAsyncioTestCase):
@@ -243,12 +244,46 @@ class ProductionMigrationTest(unittest.IsolatedAsyncioTestCase):
         self.entries.async_update_entry.assert_not_called()
         self.store.async_save.assert_not_awaited()
 
+    async def test_timeout_logs_only_safe_phase_and_stops_before_writing(self):
+        for phase in TimeoutPhase:
+            with self.subTest(phase=phase):
+                timeout = migration.ModbusTimeoutError(phase)
+                timeout.args = ("private diagnostic detail",)
+                self.probe.read.side_effect = timeout
+                with self.assertLogs(migration.__name__, level="WARNING") as logs:
+                    with self.assertRaises(migration.ModbusTimeoutError):
+                        await self.apply()
+                self.assertIn(f"Modbus preflight (ModbusTimeoutError: {phase.value})", logs.output[0])
+                self.assertNotIn("private diagnostic detail", "\n".join(logs.output))
+                self.assertEqual(self.entry.data, self.data)
+                self.entries.async_update_entry.assert_not_called()
+                self.store.async_save.assert_not_awaited()
+        self.assertEqual(self.probe.close.await_count, len(TimeoutPhase))
+
     async def test_late_setup_failure_restores_disabled_cloud_and_removes_store(self):
         self.modes["fail_load"] = True
         with self.assertLogs(migration.__name__, level="WARNING") as logs:
             with self.assertRaisesRegex(migration.ProductionMigrationError, "Cloud entry was restored"):
                 await self.apply()
         self.assertIn("local entry setup (RuntimeError)", "\n".join(logs.output))
+        self.assertEqual(self.entry.data, self.data)
+        self.assertEqual(self.entry.disabled_by, "user")
+        self.assertIsNone(self.stored)
+
+    async def test_late_setup_timeout_logs_phase_and_rolls_back(self):
+        self.modes["fail_load"] = True
+
+        async def set_disabled_by(entry_id, disabled):
+            changed = await self.set_disabled_by(entry_id, disabled)
+            if disabled is None:
+                raise migration.ModbusTimeoutError(TimeoutPhase.POWER)
+            return changed
+
+        self.entries.async_set_disabled_by.side_effect = set_disabled_by
+        with self.assertLogs(migration.__name__, level="WARNING") as logs:
+            with self.assertRaisesRegex(migration.ProductionMigrationError, "Cloud entry was restored"):
+                await self.apply()
+        self.assertIn("local entry setup (ModbusTimeoutError: power FC03)", "\n".join(logs.output))
         self.assertEqual(self.entry.data, self.data)
         self.assertEqual(self.entry.disabled_by, "user")
         self.assertIsNone(self.stored)

@@ -17,7 +17,7 @@ from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .client import Client, IdentityError
+from .client import Client, IdentityError, ModbusTimeoutError
 from .const import (
     CONF_BATTERY_CAPACITY_KWH,
     CONF_MIGRATED_ENERGY_FLOOR,
@@ -154,6 +154,8 @@ class Ocean2Coordinator(DataUpdateCoordinator[dict[str, Union[int, float]]]):
                 message = "Could not read local OCEAN 2 measurements"
                 if isinstance(err, IdentityError):
                     message = "The device returned a different serial number"
+                elif isinstance(err, ModbusTimeoutError):
+                    raise UpdateFailed(f"Modbus timeout during {err.phase.value}") from None
                 raise UpdateFailed(message) from err
             self._clear_sample_expiry()
             remaining = MAX_SAMPLE_AGE - (monotonic() - now)

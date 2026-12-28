@@ -44,10 +44,12 @@ def _import_coordinator():
         ),
     }
     with patch.dict(sys.modules, modules):
-        return importlib.import_module(f"{_PACKAGE}.coordinator")
+        coordinator = importlib.import_module(f"{_PACKAGE}.coordinator")
+        client = importlib.import_module(f"{_PACKAGE}.client")
+        return coordinator, client.TimeoutPhase
 
 
-coordinator_module = _import_coordinator()
+coordinator_module, TimeoutPhase = _import_coordinator()
 
 _SYSTEM_SAMPLE = {
     "house": 400,
@@ -155,3 +157,16 @@ class Ocean2CoordinatorTest(unittest.IsolatedAsyncioTestCase):
         coordinator.data = await coordinator._async_update_data()
         self.assertEqual(coordinator.current_value("soc"), 0)
         self.assertEqual(coordinator.current_value(_ESTIMATE), 0)
+
+    async def test_timeout_exposes_safe_phase_to_home_assistant(self):
+        coordinator = await self.setup_coordinator()
+        for phase in TimeoutPhase:
+            with self.subTest(phase=phase):
+                timeout = coordinator_module.ModbusTimeoutError(phase)
+                timeout.args = ("private diagnostic detail",)
+                self.client.read.side_effect = timeout
+                with self.assertRaisesRegex(_UpdateFailed, f"Modbus timeout during {phase.value}") as error:
+                    await coordinator._async_update_data()
+                self.assertNotIn("private diagnostic detail", str(error.exception))
+                self.assertTrue(error.exception.__suppress_context__)
+        self.store.async_save.assert_not_awaited()

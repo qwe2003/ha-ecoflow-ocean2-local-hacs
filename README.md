@@ -7,10 +7,10 @@ integration. Back up Home Assistant before changing an existing installation.
 
 ## Status
 
-Version 0.5.0a4 is an experimental migration prerelease. The local reader
-and migration are tested with a simulator in isolated Home Assistant
-instances. Hardware register responses were checked separately with a
-30-minute read-only test. Independent energy acceptance remains outstanding.
+Version 0.5.0a5 is a locally built migration candidate. Earlier versions ran
+in isolated Home Assistant instances with a simulator. Hardware register
+responses were checked separately with a 30-minute read-only field test.
+Independent energy acceptance remains outstanding.
 
 The migration requires an offline snapshot, a verified rollback archive,
 a matching review plan and explicit confirmation in the HA flow. The cutover rechecks Recorder values and seeds the latest verified monotonic
@@ -19,10 +19,14 @@ accepted on a production installation. Installing it replaces the integration
 with the same domain. Do not install it on production without a maintenance
 window and a fresh verified backup.
 
-Version 0.5.0a4 records which migration step failed and the exception type.
-The messages omit credentials, device identity, counter values, and raw
-responses. Modbus request timing, timeouts, and rollback behavior match
-0.5.0a3.
+The candidate retains the migration-step diagnostics from 0.5.0a4 and
+distinguishes timeouts during TCP connect, identity FC03, and power FC03.
+The timeout labels contain no address, serial number, or response data.
+The TCP connection and each FC03 request have a five-second timeout. Each
+new connection waits one second after identifying the inverter before
+the first power request. These settings match the read-only field test.
+The polling interval remains 60 seconds. The earlier failure cause is
+still unconfirmed.
 
 ## HACS
 

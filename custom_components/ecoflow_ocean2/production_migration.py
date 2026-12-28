@@ -17,7 +17,7 @@ from homeassistant.helpers.storage import Store
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
-from .client import Client
+from .client import Client, ModbusTimeoutError
 from .const import CONF_MIGRATED_ENERGY_FLOOR, CONF_SERIAL_NUMBER, CONF_TRANSPORT, DOMAIN, LOCAL_MODBUS
 from .production_plan import (
     DEVICE_FIELDS, ENTITY_FIELDS, binding_snapshot, fingerprint, valid_counter, validate_plan,
@@ -174,6 +174,13 @@ def _store(hass, entry):
     return Store(hass, 1, f"{DOMAIN}.energy.{entry.entry_id}")
 
 
+def _log_failure(phase, error):
+    detail = type(error).__name__
+    if isinstance(error, ModbusTimeoutError):
+        detail += f": {error.phase.value}"
+    _LOGGER.warning("Production migration stopped during %s (%s)", phase, detail)
+
+
 async def async_preview_production(hass, entry, plan, digest):
     """Verify live identity, registry and Recorder metadata without writing."""
     _check_entry(hass, entry, plan, digest)
@@ -204,7 +211,7 @@ async def async_apply_production(hass, entry, plan, digest, *, confirmation):
             phase = "review after Modbus preflight"
             totals = await async_preview_production(hass, entry, plan, digest)
         except Exception as err:
-            _LOGGER.warning("Production migration stopped during %s (%s)", phase, type(err).__name__)
+            _log_failure(phase, err)
             raise
 
         old_data, old_disabled = dict(entry.data), entry.disabled_by
@@ -233,7 +240,7 @@ async def async_apply_production(hass, entry, plan, digest, *, confirmation):
                 raise RuntimeError("Local startup did not preserve the counter seeds")
         except BaseException as err:
             if not isinstance(err, asyncio.CancelledError):
-                _LOGGER.warning("Production migration stopped during %s (%s)", phase, type(err).__name__)
+                _log_failure(phase, err)
             try:
                 if entry_changed:
                     disabled = await hass.config_entries.async_set_disabled_by(entry.entry_id, old_disabled)

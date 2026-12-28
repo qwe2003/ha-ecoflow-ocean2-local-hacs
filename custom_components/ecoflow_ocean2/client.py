@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+from asyncio import sleep
+from contextlib import suppress
+from enum import Enum
 import math
 import struct
-from contextlib import suppress
 
 
 _UNIT_ID = 1
@@ -13,7 +15,9 @@ _READ_HOLDING_REGISTERS = 3
 _IDENTITY_BLOCK = (40002, 12)
 _POWER_BLOCK = (40519, 9)
 _IDENTITY_PREFIX = bytes.fromhex("00010004")
-_TIMEOUT = 3
+_TIMEOUT = 5
+_CLOSE_TIMEOUT = 3
+_IDENTITY_SETTLE_DELAY = 1
 _HEADER = struct.Struct(">HHHB")
 _REQUEST = struct.Struct(">HHHBBHH")
 _POWER = struct.Struct(">ffffH")
@@ -25,6 +29,22 @@ class ModbusError(OSError):
 
 class IdentityError(ModbusError):
     """The device identity did not match the configured inverter."""
+
+
+class TimeoutPhase(Enum):
+    """Fixed labels safe to include in timeout diagnostics."""
+
+    CONNECT = "TCP connect"
+    IDENTITY = "identity FC03"
+    POWER = "power FC03"
+
+
+class ModbusTimeoutError(asyncio.TimeoutError):
+    """The connection or a required FC03 request exceeded its deadline."""
+
+    def __init__(self, phase: TimeoutPhase) -> None:
+        super().__init__(f"Modbus timeout during {phase.value}")
+        self.phase = phase
 
 
 class Client:
@@ -44,15 +64,20 @@ class Client:
     async def read(self) -> dict[str, float | int]:
         """Read a live sample, verifying the identity on each new connection."""
         async with self._lock:
+            phase = TimeoutPhase.POWER
             try:
                 if self._connection is None:
+                    phase = TimeoutPhase.CONNECT
                     self._connection = await asyncio.wait_for(
                         asyncio.open_connection(self._host, self._port), _TIMEOUT
                     )
+                    phase = TimeoutPhase.IDENTITY
                     identity = await self._read_block(*_IDENTITY_BLOCK)
                     if identity[:20] != _IDENTITY_PREFIX + self._serial:
                         raise IdentityError("Unexpected inverter identity")
+                    await sleep(_IDENTITY_SETTLE_DELAY)
 
+                phase = TimeoutPhase.POWER
                 raw = await self._read_block(*_POWER_BLOCK)
                 house, grid, solar, battery_power, soc = _POWER.unpack(raw)
                 if not all(map(math.isfinite, (house, grid, solar, battery_power))):
@@ -66,7 +91,10 @@ class Client:
                     "battery_power": battery_power,
                     "soc": soc,
                 }
-            except (OSError, asyncio.TimeoutError, asyncio.CancelledError):
+            except asyncio.TimeoutError:
+                await self._close_connection()
+                raise ModbusTimeoutError(phase) from None
+            except (OSError, asyncio.CancelledError):
                 await self._close_connection()
                 raise
 
@@ -103,7 +131,7 @@ class Client:
         self._connection = None
         writer.close()
         with suppress(OSError, asyncio.TimeoutError):
-            await asyncio.wait_for(writer.wait_closed(), _TIMEOUT)
+            await asyncio.wait_for(writer.wait_closed(), _CLOSE_TIMEOUT)
 
     async def _read_block(self, address: int, count: int) -> bytes:
         self._transaction = (self._transaction + 1) & 0xFFFF
