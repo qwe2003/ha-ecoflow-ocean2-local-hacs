@@ -7,14 +7,14 @@ integration. Back up Home Assistant before changing an existing installation.
 
 ## Status
 
-Version 0.5.0a2 is an experimental migration prerelease. The local reader
+Version 0.5.0a3 is an experimental migration prerelease. The local reader
 and migration are tested with a simulator in isolated Home Assistant
 instances. Hardware register responses were checked separately with a
 30-minute read-only test. Independent energy acceptance remains outstanding.
 
 The migration requires an offline snapshot, a verified rollback archive,
-a matching review plan and explicit confirmation in the HA flow. Unsupported
-legacy measurements remain unavailable. This prerelease has not been
+a matching review plan and explicit confirmation in the HA flow. The cutover rechecks Recorder values and seeds the latest verified monotonic
+counters. Unsupported legacy measurements remain unavailable. This prerelease has not been
 accepted on a production installation. Installing it replaces the integration
 with the same domain. Do not install it on production without a maintenance
 window and a fresh verified backup.

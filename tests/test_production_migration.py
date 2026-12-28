@@ -209,6 +209,28 @@ class ProductionMigrationTest(unittest.IsolatedAsyncioTestCase):
         self.probe.close.assert_awaited_once()
         self.store.async_save.assert_not_awaited()
 
+    async def test_monotonic_recorder_advance_seeds_latest_values(self):
+        def probe():
+            role = next(iter(self.observed))
+            state, stamp, stats_state, total, stats_stamp = self.observed[role]
+            self.observed[role] = (state + 1, stamp + 1, stats_state, total, stats_stamp)
+
+        self.probe.read.side_effect = probe
+        await self.apply()
+        for role, observed in self.observed.items():
+            self.assertEqual(self.stored[role], observed[0])
+
+    async def test_counter_reset_or_unstamped_jump_is_rejected(self):
+        role = next(iter(self.observed))
+        state, stamp, stats_state, total, stats_stamp = self.observed[role]
+        for changed in ((state - 1, stamp + 1, stats_state, total, stats_stamp),
+                        (state + 1, stamp, stats_state, total, stats_stamp),
+                        (state, stamp, stats_state, total + 1, stats_stamp)):
+            self.observed[role] = changed
+            with self.assertRaisesRegex(ValueError, "Recorder counter state changed"):
+                await self.apply()
+        self.store.async_save.assert_not_awaited()
+
     async def test_failed_identity_probe_keeps_cloud_entry_and_storage_untouched(self):
         self.probe.read.side_effect = OSError("synthetic identity failure")
         with self.assertRaises(OSError):

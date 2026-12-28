@@ -134,15 +134,25 @@ async def _verify_recorder(hass, plan):
         observed = await recorder.async_add_executor_job(_recorder_counters, hass, expected)
     except (AttributeError, KeyError, SQLAlchemyError) as err:
         raise ValueError("Recorder is unavailable for migration verification") from err
+    totals = {}
     for role, counter in expected.items():
         state, stamp, stats_state, total, stats_stamp = observed[role]
+        # The cloud can advance between the offline review and the cutover.
+        # Reject resets and changes without a newer Recorder timestamp.
         if (
             not all(map(valid_counter, observed[role]))
-            or state != counter["initial_kwh"] or stamp < counter["last_updated_ts"]
-            or stats_state != counter["statistics_state_kwh"] or total != counter["statistics_sum_kwh"]
-            or stats_stamp < counter["statistics_start_ts"]
+            or state < counter["initial_kwh"] or stamp < counter["last_updated_ts"]
+            or stats_state < counter["statistics_state_kwh"]
+            or total < counter["statistics_sum_kwh"] or stats_stamp < counter["statistics_start_ts"]
+            or state < stats_state
+            or state != counter["initial_kwh"] and stamp == counter["last_updated_ts"]
+            or (stats_state != counter["statistics_state_kwh"]
+                or total != counter["statistics_sum_kwh"])
+               and stats_stamp == counter["statistics_start_ts"]
         ):
-            raise ValueError("Recorder counter state changed since review")
+            raise ValueError("Recorder counter state changed incompatibly since review")
+        totals[role] = state
+    return totals
 
 
 def _check_entry(hass, entry, plan, digest):
@@ -165,10 +175,11 @@ def _store(hass, entry):
 async def async_preview_production(hass, entry, plan, digest):
     """Verify live identity, registry and Recorder metadata without writing."""
     _check_entry(hass, entry, plan, digest)
-    await _verify_recorder(hass, plan)
+    totals = await _verify_recorder(hass, plan)
     if await _store(hass, entry).async_load() is not None:
         raise ValueError("An existing local energy store prevents migration")
     _check_entry(hass, entry, plan, digest)
+    return totals
 
 
 async def async_apply_production(hass, entry, plan, digest, *, confirmation):
@@ -185,10 +196,9 @@ async def async_apply_production(hass, entry, plan, digest, *, confirmation):
             await probe.read()
         finally:
             await probe.close()
-        await async_preview_production(hass, entry, plan, digest)
+        totals = await async_preview_production(hass, entry, plan, digest)
 
         old_data, old_disabled = dict(entry.data), entry.disabled_by
-        totals = {role: item["initial_kwh"] for role, item in plan["initial_energy_counters"].items()}
         store = _store(hass, entry)
         entry_changed = False
         try:
