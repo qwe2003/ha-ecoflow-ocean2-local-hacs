@@ -1,0 +1,121 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "EcoFlow OCEAN 2 Lokal",
+        "description": "Richte die lokale Modbus-TCP-Abfrage im Lesebetrieb auf einer separaten Home-Assistant-Testinstanz ein.",
+        "data": {
+          "host": "IP-Adresse oder Hostname",
+          "port": "Modbus-TCP-Port",
+          "serial_number": "Seriennummer",
+          "battery_capacity_kwh": "Kapazität des Batteriesystems (kWh, optional)"
+        },
+        "data_description": {
+          "battery_capacity_kwh": "Gib die Kapazität ein, um die verbleibende Energie aus dem Systemladestand zu schätzen."
+        }
+      },
+      "migration": {
+        "title": "Labormigration",
+        "description": "Nur isolierte Kopie mit Simulator auf 127.0.0.1. Sechs gesicherte Zählerstände in kWh eingeben.",
+        "data": {
+          "serial_number": "Seriennummer",
+          "port": "Port",
+          "pv_produced_energy": "PV",
+          "grid_imported_energy": "Netzbezug",
+          "grid_exported_energy": "Einspeisung",
+          "battery_charged_energy": "Batterieladung",
+          "battery_discharged_energy": "Entladung",
+          "house_consumed_energy": "Hausverbrauch"
+        }
+      },
+      "confirm_migration": {
+        "title": "Übernahme prüfen",
+        "description": "Der vorhandene Testeintrag wird ersetzt. Die Cloud-Zugangsdaten werden verworfen. Sicherung erforderlich. {summary}",
+        "data": {
+          "confirm": "Testmigration ausführen"
+        }
+      }
+    },
+    "error": {
+      "invalid_host": "Gib eine IP-Adresse oder einen Hostnamen ein.",
+      "invalid_serial": "Gib die 16-stellige Seriennummer ein.",
+      "invalid_battery_capacity": "Gib eine endliche Batteriekapazität größer als null ein.",
+      "migration_invalid": "Prüfung fehlgeschlagen. Anlage, Registry und Zähler prüfen."
+    },
+    "abort": {
+      "already_configured": "Dieser OCEAN 2 ist bereits eingerichtet.",
+      "already_in_progress": "Dieser OCEAN 2 wird bereits eingerichtet.",
+      "cloud_entry_present": "Ein Konfigurationseintrag der Cloud-Integration ist vorhanden. Verwende für die lokale Alpha eine separate Home-Assistant-Testinstanz.",
+      "endpoint_configured": "Unter dieser Adresse und diesem Port ist bereits ein lokaler OCEAN 2 eingerichtet.",
+      "migration_complete": "Testmigration abgeschlossen.",
+      "migration_cancelled": "Abgebrochen.",
+      "migration_failed": "Migration fehlgeschlagen. Eintrag und Sicherung prüfen."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "house_power": {
+        "name": "Hausverbrauch"
+      },
+      "grid_power": {
+        "name": "Netzleistung"
+      },
+      "pv_power": {
+        "name": "Solarleistung"
+      },
+      "battery_power": {
+        "name": "Batterieleistung"
+      },
+      "battery_soc": {
+        "name": "Batterieladestand"
+      },
+      "estimated_remaining_battery_energy": {
+        "name": "Geschätzte verbleibende Batterieenergie"
+      },
+      "grid_frequency": {
+        "name": "Netzfrequenz"
+      },
+      "pv_string_1_power": {
+        "name": "Leistung String 1"
+      },
+      "pv_string_2_power": {
+        "name": "Leistung String 2"
+      },
+      "pv_string_3_power": {
+        "name": "Leistung String 3"
+      },
+      "module_1_soc": {
+        "name": "Ladestand Modul 1"
+      },
+      "module_2_soc": {
+        "name": "Ladestand Modul 2"
+      },
+      "pv_produced_energy": {
+        "name": "Solarerzeugung"
+      },
+      "grid_imported_energy": {
+        "name": "Netzbezug"
+      },
+      "grid_exported_energy": {
+        "name": "Netzeinspeisung"
+      },
+      "battery_charged_energy": {
+        "name": "Batterie geladen"
+      },
+      "battery_discharged_energy": {
+        "name": "Batterie entladen"
+      },
+      "house_consumed_energy": {
+        "name": "Hausverbrauch Energie"
+      }
+    },
+    "binary_sensor": {
+      "battery_charging": {
+        "name": "Batterie lädt"
+      },
+      "grid_exporting": {
+        "name": "Einspeisung aktiv"
+      }
+    }
+  }
+}

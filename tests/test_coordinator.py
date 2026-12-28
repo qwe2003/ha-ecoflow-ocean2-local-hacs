@@ -1,0 +1,145 @@
+"""Verify snapshot availability using synthetic reads and a controlled clock."""
+
+import importlib
+from pathlib import Path
+import sys
+from types import ModuleType, SimpleNamespace
+from typing import Generic, TypeVar
+import unittest
+from unittest.mock import AsyncMock, Mock, patch
+
+
+_T = TypeVar("_T")
+_PACKAGE = "_ocean2_coordinator_test"
+_COMPONENT = Path(__file__).resolve().parents[1] / "custom_components" / "ecoflow_ocean2"
+
+
+class _CoordinatorBase(Generic[_T]):
+    """Provide the coordinator interface used by the component under test."""
+
+    def __init__(self, hass, *_args, **_kwargs):
+        self.hass = hass
+        self.data = None
+        self.last_update_success = True
+        self.async_update_listeners = Mock()
+
+
+class _UpdateFailed(Exception):
+    pass
+
+
+def _import_coordinator():
+    package = ModuleType(_PACKAGE)
+    package.__path__ = [str(_COMPONENT)]
+    modules = {
+        _PACKAGE: package,
+        "homeassistant.config_entries": SimpleNamespace(ConfigEntry=object),
+        "homeassistant.const": SimpleNamespace(CONF_HOST="host"),
+        "homeassistant.core": SimpleNamespace(HomeAssistant=object, callback=lambda fn: fn),
+        "homeassistant.helpers.event": SimpleNamespace(async_call_later=Mock()),
+        "homeassistant.helpers.storage": SimpleNamespace(Store=Mock()),
+        "homeassistant.helpers.update_coordinator": SimpleNamespace(
+            DataUpdateCoordinator=_CoordinatorBase,
+            UpdateFailed=_UpdateFailed,
+        ),
+    }
+    with patch.dict(sys.modules, modules):
+        return importlib.import_module(f"{_PACKAGE}.coordinator")
+
+
+coordinator_module = _import_coordinator()
+
+_SYSTEM_SAMPLE = {
+    "house": 400,
+    "grid": 100,
+    "solar": 500,
+    "battery_power": 200,
+    "soc": 25,
+}
+_ESTIMATE = coordinator_module.ESTIMATED_REMAINING_ENERGY
+
+
+class Ocean2CoordinatorTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.now = 1_000.0
+        self.cancel_expiry = Mock()
+        self.schedule = Mock(return_value=self.cancel_expiry)
+        self.store = SimpleNamespace(
+            async_load=AsyncMock(return_value=None), async_save=AsyncMock()
+        )
+        self.client = SimpleNamespace(
+            read=AsyncMock(side_effect=lambda: dict(_SYSTEM_SAMPLE)),
+            read_auxiliary=AsyncMock(),
+        )
+        mocks = patch.multiple(
+            coordinator_module,
+            Store=Mock(return_value=self.store),
+            monotonic=lambda: self.now,
+            async_call_later=self.schedule,
+        )
+        mocks.start()
+        self.addCleanup(mocks.stop)
+
+    async def setup_coordinator(self, **data):
+        entry = SimpleNamespace(entry_id="fixture", data=data)
+        coordinator = coordinator_module.Ocean2Coordinator(object(), entry, self.client)
+        await coordinator.restore_energy()
+        return coordinator
+
+    async def test_estimate_uses_only_system_soc_and_configured_capacity(self):
+        coordinator = await self.setup_coordinator(battery_capacity_kwh=10)
+        coordinator.data = await coordinator._async_update_data()
+        self.assertEqual(coordinator.current_value("soc"), 25)
+        self.assertEqual(coordinator.current_value(_ESTIMATE), 2.5)
+        self.client.read_auxiliary.assert_not_awaited()
+
+    async def test_no_estimate_without_configured_capacity(self):
+        coordinator = await self.setup_coordinator()
+        coordinator.data = await coordinator._async_update_data()
+        self.assertEqual(coordinator.current_value("soc"), 25)
+        self.assertNotIn(_ESTIMATE, coordinator.data)
+
+    async def test_expiry_counts_from_modbus_read_and_notifies_listeners(self):
+        async def save_with_delay(_totals):
+            self.now += 20
+
+        coordinator = await self.setup_coordinator(battery_capacity_kwh=10)
+        self.store.async_save.side_effect = save_with_delay
+        coordinator.data = await coordinator._async_update_data()
+        _, delay, expiry = self.schedule.call_args.args
+        self.assertEqual(delay, 100)
+
+        self.now = 1_119.99
+        self.assertEqual(coordinator.current_value(_ESTIMATE), 2.5)
+        self.now = 1_120
+        self.assertIsNone(coordinator.current_value("soc"))
+        self.assertIsNone(coordinator.current_value(_ESTIMATE))
+        expiry(None)
+        coordinator.async_update_listeners.assert_called_once_with()
+
+    async def test_snapshot_that_expires_before_publication_stays_unavailable(self):
+        async def save_with_delay(_totals):
+            self.now += 120
+
+        coordinator = await self.setup_coordinator(battery_capacity_kwh=10)
+        self.store.async_save.side_effect = save_with_delay
+        coordinator.data = await coordinator._async_update_data()
+        self.assertIsNone(coordinator.current_value(_ESTIMATE))
+        self.schedule.assert_not_called()
+
+    async def test_failure_invalidates_sample_and_recovery_publishes_new_soc(self):
+        coordinator = await self.setup_coordinator(battery_capacity_kwh=10)
+        coordinator.data = await coordinator._async_update_data()
+
+        self.client.read.side_effect = OSError("test read failure")
+        with self.assertRaises(_UpdateFailed):
+            await coordinator._async_update_data()
+        self.cancel_expiry.assert_called_once_with()
+        self.assertIsNone(coordinator.current_value(_ESTIMATE))
+        self.assertIsNone(coordinator.current_value("soc"))
+
+        self.client.read.side_effect = None
+        self.client.read.return_value = dict(_SYSTEM_SAMPLE, soc=0)
+        coordinator.data = await coordinator._async_update_data()
+        self.assertEqual(coordinator.current_value("soc"), 0)
+        self.assertEqual(coordinator.current_value(_ESTIMATE), 0)

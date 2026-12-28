@@ -1,0 +1,149 @@
+"""Exercise the client against a loopback Modbus TCP server."""
+
+import asyncio
+import importlib.util
+import struct
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+
+_CLIENT_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "custom_components"
+    / "ecoflow_ocean2"
+    / "client.py"
+)
+_SPEC = importlib.util.spec_from_file_location("ecoflow_ocean2_client", _CLIENT_PATH)
+client_module = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(client_module)
+
+_SERIAL = "TEST123456789012"
+_IDENTITY = bytes.fromhex("00010004") + _SERIAL.encode() + b"\x00\x01\x00\x02"
+_POWER = struct.pack(">ffffH", 340.5, -229.25, 1200.75, -561.0, 78)
+_EXPECTED = {
+    "house": 340.5,
+    "grid": -229.25,
+    "solar": 1200.75,
+    "battery_power": -561.0,
+    "soc": 78,
+}
+
+
+class ClientTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.requests = []
+        self.connections = []
+        self.handlers = []
+        self.alter_next_response = None
+        self.server = await asyncio.start_server(self.handle_connection, "127.0.0.1", 0)
+        self.addAsyncCleanup(self.stop_server)
+        port = self.server.sockets[0].getsockname()[1]
+        self.client = client_module.Client("127.0.0.1", _SERIAL, port)
+        self.addAsyncCleanup(self.client.close)
+
+    async def stop_server(self):
+        self.server.close()
+        await self.server.wait_closed()
+        await asyncio.gather(*self.handlers)
+
+    async def handle_connection(self, reader, writer):
+        self.handlers.append(asyncio.current_task())
+        self.connections.append(writer)
+        connection = len(self.connections)
+        try:
+            while True:
+                request = await reader.readexactly(12)
+                tid, protocol, length, unit, function, address, count = struct.unpack(
+                    ">HHHBBHH", request
+                )
+                self.assertEqual((protocol, length, unit, function), (0, 6, 1, 3))
+                self.requests.append((connection, tid, address, count))
+                raw = {(40002, 12): _IDENTITY, (40519, 9): _POWER}[address, count]
+                payload = bytes((3, len(raw))) + raw
+                response = struct.pack(">HHHB", tid, 0, len(payload) + 1, 1) + payload
+                if self.alter_next_response is not None:
+                    alter = self.alter_next_response
+                    self.alter_next_response = None
+                    response = alter(response)
+                if response is None:
+                    await reader.read()
+                    return
+                writer.write(response[:4])
+                await writer.drain()
+                await asyncio.sleep(0)
+                writer.write(response[4:])
+                await writer.drain()
+        except (asyncio.IncompleteReadError, ConnectionError):
+            pass
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    async def test_persistent_reads_serialize_on_one_verified_connection(self):
+        self.assertEqual(
+            await asyncio.gather(self.client.read(), self.client.read()),
+            [_EXPECTED, _EXPECTED],
+        )
+        self.assertEqual(
+            self.requests,
+            [(1, 1, 40002, 12), (1, 2, 40519, 9), (1, 3, 40519, 9)],
+        )
+
+    async def test_refuses_wrong_identity_before_reading_power(self):
+        self.alter_next_response = lambda frame: frame[:13] + b"X" + frame[14:]
+        with self.assertRaises(client_module.IdentityError):
+            await self.client.read()
+        self.assertEqual(self.requests, [(1, 1, 40002, 12)])
+        self.assertEqual(await self.client.read(), _EXPECTED)
+        self.assertEqual(self.requests[-2:], [(2, 2, 40002, 12), (2, 3, 40519, 9)])
+
+    async def test_read_failure_reconnects_only_on_next_poll(self):
+        self.assertEqual(await self.client.read(), _EXPECTED)
+        self.alter_next_response = lambda frame: frame[:1] + b"\x00" + frame[2:]
+        with self.assertRaisesRegex(client_module.ModbusError, "header"):
+            await self.client.read()
+        self.assertEqual(self.requests[-1], (1, 3, 40519, 9))
+        self.assertEqual(len(self.connections), 1)
+        self.assertEqual(await self.client.read(), _EXPECTED)
+        self.assertEqual(self.requests[-2:], [(2, 4, 40002, 12), (2, 5, 40519, 9)])
+
+    async def test_reports_modbus_exception(self):
+        self.alter_next_response = (
+            lambda frame: frame[:4] + b"\x00\x03\x01\x83\x02"
+        )
+        with self.assertRaisesRegex(client_module.ModbusError, "exception code 0x02"):
+            await self.client.read()
+
+    async def test_timeout_discards_connection(self):
+        self.alter_next_response = lambda _frame: None
+        with patch.object(client_module, "_TIMEOUT", 0.1):
+            with self.assertRaises(asyncio.TimeoutError):
+                await self.client.read()
+        self.assertEqual(len(self.connections), 1)
+        self.assertEqual(await self.client.read(), _EXPECTED)
+        self.assertEqual(self.requests[-2:], [(2, 2, 40002, 12), (2, 3, 40519, 9)])
+
+    async def test_close_releases_connection(self):
+        self.assertEqual(await self.client.read(), _EXPECTED)
+        await self.client.close()
+        await self.client.close()
+        self.assertEqual(await self.client.read(), _EXPECTED)
+        self.assertEqual(self.requests[-2:], [(2, 3, 40002, 12), (2, 4, 40519, 9)])
+
+    async def test_accepts_zero_and_full_system_state_of_charge(self):
+        await self.client.read()
+        for soc in (0, 100):
+            with self.subTest(soc=soc):
+                self.alter_next_response = (
+                    lambda frame: frame[:-2] + struct.pack(">H", soc)
+                )
+                self.assertEqual((await self.client.read())["soc"], soc)
+
+    async def test_invalid_system_state_of_charge_discards_connection(self):
+        await self.client.read()
+        self.alter_next_response = lambda frame: frame[:-2] + struct.pack(">H", 101)
+        with self.assertRaisesRegex(client_module.ModbusError, "state of charge"):
+            await self.client.read()
+        self.assertEqual(await self.client.read(), _EXPECTED)
+        self.assertEqual(self.requests[-2:], [(2, 4, 40002, 12), (2, 5, 40519, 9)])

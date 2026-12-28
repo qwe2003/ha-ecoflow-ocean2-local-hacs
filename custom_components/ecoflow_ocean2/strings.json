@@ -1,0 +1,121 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "EcoFlow OCEAN 2 Local",
+        "description": "Set up read-only local Modbus TCP polling on a separate Home Assistant test instance.",
+        "data": {
+          "host": "IP address or hostname",
+          "port": "Modbus TCP port",
+          "serial_number": "Serial number",
+          "battery_capacity_kwh": "Battery system capacity (kWh, optional)"
+        },
+        "data_description": {
+          "battery_capacity_kwh": "Enter the capacity to enable an estimate of remaining energy from the system state of charge."
+        }
+      },
+      "migration": {
+        "title": "Lab migration",
+        "description": "Isolated copy with a simulator on 127.0.0.1 only. Enter six saved totals in kWh.",
+        "data": {
+          "serial_number": "Serial number",
+          "port": "Port",
+          "pv_produced_energy": "PV",
+          "grid_imported_energy": "Grid import",
+          "grid_exported_energy": "Grid export",
+          "battery_charged_energy": "Battery charge",
+          "battery_discharged_energy": "Battery discharge",
+          "house_consumed_energy": "House consumption"
+        }
+      },
+      "confirm_migration": {
+        "title": "Review migration",
+        "description": "The existing test entry will be converted and cloud credentials discarded. A backup is required. {summary}",
+        "data": {
+          "confirm": "Apply test migration"
+        }
+      }
+    },
+    "error": {
+      "invalid_host": "Enter an IP address or hostname.",
+      "invalid_serial": "Enter the 16-character serial number.",
+      "invalid_battery_capacity": "Enter a finite battery capacity greater than zero.",
+      "migration_invalid": "Check device, registry and totals."
+    },
+    "abort": {
+      "already_configured": "This OCEAN 2 is already configured.",
+      "already_in_progress": "This OCEAN 2 is already being configured.",
+      "cloud_entry_present": "A config entry from the cloud integration is present. Use a separate Home Assistant test instance for the local alpha.",
+      "endpoint_configured": "A local OCEAN 2 is already configured at this address and port.",
+      "migration_complete": "Test migration completed.",
+      "migration_cancelled": "Cancelled.",
+      "migration_failed": "Migration failed. Check entry and backup."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "house_power": {
+        "name": "House consumption"
+      },
+      "grid_power": {
+        "name": "Grid power"
+      },
+      "pv_power": {
+        "name": "Solar power"
+      },
+      "battery_power": {
+        "name": "Battery power"
+      },
+      "battery_soc": {
+        "name": "Battery state of charge"
+      },
+      "estimated_remaining_battery_energy": {
+        "name": "Estimated remaining battery energy"
+      },
+      "grid_frequency": {
+        "name": "Grid frequency"
+      },
+      "pv_string_1_power": {
+        "name": "String 1 power"
+      },
+      "pv_string_2_power": {
+        "name": "String 2 power"
+      },
+      "pv_string_3_power": {
+        "name": "String 3 power"
+      },
+      "module_1_soc": {
+        "name": "Module 1 state of charge"
+      },
+      "module_2_soc": {
+        "name": "Module 2 state of charge"
+      },
+      "pv_produced_energy": {
+        "name": "Solar generation"
+      },
+      "grid_imported_energy": {
+        "name": "Grid import"
+      },
+      "grid_exported_energy": {
+        "name": "Grid export"
+      },
+      "battery_charged_energy": {
+        "name": "Energy charged to battery"
+      },
+      "battery_discharged_energy": {
+        "name": "Energy discharged from battery"
+      },
+      "house_consumed_energy": {
+        "name": "House energy consumption"
+      }
+    },
+    "binary_sensor": {
+      "battery_charging": {
+        "name": "Battery charging"
+      },
+      "grid_exporting": {
+        "name": "Grid exporting"
+      }
+    }
+  }
+}

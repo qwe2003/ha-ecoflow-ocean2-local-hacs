@@ -1,0 +1,14 @@
+{
+  "domain": "ecoflow_ocean2",
+  "name": "EcoFlow OCEAN 2 Local",
+  "codeowners": [
+    "@qwe2003"
+  ],
+  "config_flow": true,
+  "documentation": "https://github.com/qwe2003/ha-ecoflow-ocean2-local-hacs",
+  "integration_type": "device",
+  "iot_class": "local_polling",
+  "issue_tracker": "https://github.com/qwe2003/ha-ecoflow-ocean2-local-hacs/issues",
+  "requirements": [],
+  "version": "0.4.1a1"
+}

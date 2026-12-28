@@ -1,0 +1,149 @@
+"""Read EcoFlow PowerOcean 2 live values over Modbus TCP."""
+
+from __future__ import annotations
+
+import asyncio
+import math
+import struct
+from contextlib import suppress
+
+
+_UNIT_ID = 1
+_READ_HOLDING_REGISTERS = 3
+_IDENTITY_BLOCK = (40002, 12)
+_POWER_BLOCK = (40519, 9)
+_IDENTITY_PREFIX = bytes.fromhex("00010004")
+_TIMEOUT = 3
+_HEADER = struct.Struct(">HHHB")
+_REQUEST = struct.Struct(">HHHBBHH")
+_POWER = struct.Struct(">ffffH")
+
+
+class ModbusError(OSError):
+    """A malformed or unsuccessful Modbus response."""
+
+
+class IdentityError(ModbusError):
+    """The device identity did not match the configured inverter."""
+
+
+class Client:
+    """Keep one verified TCP connection and serialize requests on it."""
+
+    def __init__(self, host: str, serial: str, port: int = 502) -> None:
+        self._host = host
+        self._port = port
+        self._serial = serial.encode("ascii")
+        if len(self._serial) != 16:
+            raise ValueError("The inverter serial number must be 16 ASCII characters")
+
+        self._connection: tuple[asyncio.StreamReader, asyncio.StreamWriter] | None = None
+        self._transaction = 0
+        self._lock = asyncio.Lock()
+
+    async def read(self) -> dict[str, float | int]:
+        """Read a live sample, verifying the identity on each new connection."""
+        async with self._lock:
+            try:
+                if self._connection is None:
+                    self._connection = await asyncio.wait_for(
+                        asyncio.open_connection(self._host, self._port), _TIMEOUT
+                    )
+                    identity = await self._read_block(*_IDENTITY_BLOCK)
+                    if identity[:20] != _IDENTITY_PREFIX + self._serial:
+                        raise IdentityError("Unexpected inverter identity")
+
+                raw = await self._read_block(*_POWER_BLOCK)
+                house, grid, solar, battery_power, soc = _POWER.unpack(raw)
+                if not all(map(math.isfinite, (house, grid, solar, battery_power))):
+                    raise ModbusError("Non-finite power value")
+                if soc > 100:
+                    raise ModbusError("System state of charge is outside 0–100 percent")
+                return {
+                    "house": house,
+                    "grid": grid,
+                    "solar": solar,
+                    "battery_power": battery_power,
+                    "soc": soc,
+                }
+            except (OSError, asyncio.TimeoutError, asyncio.CancelledError):
+                await self._close_connection()
+                raise
+
+    async def read_auxiliary(self, modules: bool) -> dict[str, float]:
+        """Only for opted-in laboratory tests on an already verified connection."""
+        async with self._lock:
+            if self._connection is None:
+                raise ModbusError("Missing verified connection")
+            try:
+                if modules:
+                    n, first, second = struct.unpack(">HHH", await self._read_block(42081, 3))
+                    if n != 2 or max(first, second) > 100:
+                        raise ModbusError("Unexpected module data")
+                    return {"module_1_soc": first, "module_2_soc": second}
+                hz, *pv = struct.unpack(">7f", await self._read_block(40594, 14))
+                if not 40 <= hz <= 70 or not all(math.isfinite(x) and x >= 0 for x in pv):
+                    raise ModbusError("Invalid frequency or PV data")
+                return {"grid_frequency": hz, **{
+                    f"pv_string_{i+1}_power": pv[i] * pv[i+3] for i in range(3)
+                }}
+            except (OSError, asyncio.TimeoutError, asyncio.CancelledError):
+                await self._close_connection()
+                raise
+
+    async def close(self) -> None:
+        """Close the current connection if open."""
+        async with self._lock:
+            await self._close_connection()
+
+    async def _close_connection(self) -> None:
+        if self._connection is None:
+            return
+        _, writer = self._connection
+        self._connection = None
+        writer.close()
+        with suppress(OSError, asyncio.TimeoutError):
+            await asyncio.wait_for(writer.wait_closed(), _TIMEOUT)
+
+    async def _read_block(self, address: int, count: int) -> bytes:
+        self._transaction = (self._transaction + 1) & 0xFFFF
+        byte_count = count * 2
+        response_length = 3 + byte_count
+        request = _REQUEST.pack(
+            self._transaction,
+            0,
+            6,
+            _UNIT_ID,
+            _READ_HOLDING_REGISTERS,
+            address,
+            count,
+        )
+
+        try:
+            payload = await asyncio.wait_for(
+                self._exchange(request, response_length), _TIMEOUT
+            )
+        except asyncio.IncompleteReadError as exc:
+            raise ModbusError("Incomplete Modbus response") from exc
+
+        if len(payload) == 2 and payload[0] == (_READ_HOLDING_REGISTERS | 0x80):
+            raise ModbusError(f"Modbus exception code 0x{payload[1]:02x}")
+        if len(payload) != response_length - 1 or payload[:2] != bytes(
+            (_READ_HOLDING_REGISTERS, byte_count)
+        ):
+            raise ModbusError("Invalid FC03 response")
+        return payload[2:]
+
+    async def _exchange(self, request: bytes, response_length: int) -> bytes:
+        assert self._connection is not None
+        reader, writer = self._connection
+        writer.write(request)
+        await writer.drain()
+        transaction, protocol, length, unit = _HEADER.unpack(
+            await reader.readexactly(_HEADER.size)
+        )
+        if (transaction, protocol, unit) != (self._transaction, 0, _UNIT_ID):
+            raise ModbusError("Invalid Modbus TCP header")
+        if length not in (3, response_length):
+            raise ModbusError("Unexpected Modbus response length")
+        return await reader.readexactly(length - 1)
