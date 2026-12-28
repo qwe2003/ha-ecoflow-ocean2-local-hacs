@@ -52,6 +52,9 @@
         }
       }
     },
+    "progress": {
+      "apply_production_migration": "Die Anlage wird geprüft, anschließend wird die bestätigte Migration angewendet. Bei einem Timeout der Identitätsabfrage folgen bis zu zwei Wiederholungen mit mindestens 60 Sekunden Abstand."
+    },
     "error": {
       "invalid_host": "Gib eine IP-Adresse oder einen Hostnamen ein.",
       "invalid_serial": "Gib die 16-stellige Seriennummer ein.",

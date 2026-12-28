@@ -82,11 +82,40 @@ class Ocean2CoordinatorTest(unittest.IsolatedAsyncioTestCase):
         mocks.start()
         self.addCleanup(mocks.stop)
 
-    async def setup_coordinator(self, **data):
+    async def setup_coordinator(self, *, initial_sample=None, **data):
         entry = SimpleNamespace(entry_id="fixture", data=data)
-        coordinator = coordinator_module.Ocean2Coordinator(object(), entry, self.client)
+        coordinator = coordinator_module.Ocean2Coordinator(
+            object(), entry, self.client, initial_sample=initial_sample
+        )
         await coordinator.restore_energy()
         return coordinator
+
+    async def test_preflight_seeds_first_refresh_and_runtime_polls_same_client(self):
+        baseline = {key: 100.0 for key in coordinator_module.ENERGY_KEYS}
+        self.store.async_load.return_value = baseline
+        coordinator = await self.setup_coordinator(
+            initial_sample=(dict(_SYSTEM_SAMPLE, soc=22), self.now - 4),
+            migrated_energy_floor=baseline,
+        )
+        coordinator.data = await coordinator._async_update_data()
+        self.client.read.assert_not_awaited()
+        self.store.async_save.assert_awaited_once_with(baseline)
+        self.assertEqual(self.schedule.call_args.args[1], 116)
+        self.assertEqual(coordinator.current_value("soc"), 22)
+
+        self.now += 60
+        coordinator.data = await coordinator._async_update_data()
+        self.client.read.assert_awaited_once()
+        self.assertEqual(coordinator.current_value("soc"), 25)
+
+    async def test_expired_preflight_sample_fails_without_read_or_save(self):
+        coordinator = await self.setup_coordinator(
+            initial_sample=(dict(_SYSTEM_SAMPLE), self.now - 120)
+        )
+        with self.assertRaises(_UpdateFailed):
+            await coordinator._async_update_data()
+        self.client.read.assert_not_awaited()
+        self.store.async_save.assert_not_awaited()
 
     async def test_estimate_uses_only_system_soc_and_configured_capacity(self):
         coordinator = await self.setup_coordinator(battery_capacity_kwh=10)

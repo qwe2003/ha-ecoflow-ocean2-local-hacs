@@ -11,6 +11,7 @@ LOCAL_MODBUS = "local_modbus"
 DEFAULT_PORT = 502
 POLL_INTERVAL = timedelta(seconds=60)
 MAX_SAMPLE_AGE = 120
+MIGRATION_PREFLIGHT = f"{DOMAIN}_migration_preflight"
 
 HOUSE = "house"
 GRID = "grid"

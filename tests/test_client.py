@@ -173,11 +173,22 @@ class ClientTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(client_module.ModbusTimeoutError, "identity FC03") as error:
                 await self.client.read()
         self.assertIs(error.exception.phase, client_module.TimeoutPhase.IDENTITY)
+        self.assertIs(error.exception.stage, client_module.ExchangeStage.HEADER)
         self.assertEqual(len(self.connections), 1)
         self.assertEqual(self.requests, [(1, 1, 40002, 12)])
         self.settle.assert_not_awaited()
         self.assertEqual(await self.client.read(), _EXPECTED)
         self.assertEqual(self.requests[-2:], [(2, 2, 40002, 12), (2, 3, 40519, 9)])
+
+    async def test_identity_timeout_after_header_identifies_pending_payload(self):
+        self.alter_next_response = lambda frame: frame[:9]
+        with patch.object(client_module, "_TIMEOUT", 0.1):
+            with self.assertRaisesRegex(client_module.ModbusTimeoutError, "response payload") as error:
+                await self.client.read()
+        self.assertIs(error.exception.phase, client_module.TimeoutPhase.IDENTITY)
+        self.assertIs(error.exception.stage, client_module.ExchangeStage.PAYLOAD)
+        self.assertEqual(self.requests, [(1, 1, 40002, 12)])
+        self.settle.assert_not_awaited()
 
     async def test_power_timeout_discards_connection_before_next_poll(self):
         self.assertEqual(await self.client.read(), _EXPECTED)

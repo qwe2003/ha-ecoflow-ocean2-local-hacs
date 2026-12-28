@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from ipaddress import ip_address
 import json
 import re
@@ -40,6 +41,7 @@ class Ocean2ConfigFlow(ConfigFlow, domain=DOMAIN):
     """Create a tagged local config entry."""
 
     VERSION = 1
+    _production_task: asyncio.Task[str] | None = None
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
@@ -171,10 +173,6 @@ class Ocean2ConfigFlow(ConfigFlow, domain=DOMAIN):
 
     async def async_step_confirm_production_migration(self, user_input=None):
         """Apply only the plan explicitly confirmed for the current entry."""
-        from .production_migration import (
-            ManualRecoveryRequired, async_apply_production,
-        )
-
         plan, digest = self._production_review
         errors = {}
         if user_input is not None:
@@ -184,15 +182,11 @@ class Ocean2ConfigFlow(ConfigFlow, domain=DOMAIN):
             if phrase != f"MIGRATE {digest}":
                 errors["confirmation"] = "production_migration_confirmation"
             else:
-                try:
-                    await async_apply_production(
-                        self.hass, self._legacy, plan, digest, confirmation=phrase
+                if self._production_task is None:
+                    self._production_task = self.hass.async_create_task(
+                        self._async_apply_production(phrase)
                     )
-                except ManualRecoveryRequired:
-                    return self.async_abort(reason="production_migration_rollback_required")
-                except (ValueError, RuntimeError, OSError):
-                    return self.async_abort(reason="production_migration_failed")
-                return self.async_abort(reason="production_migration_complete")
+                return await self.async_step_apply_production_migration()
         counters = plan["initial_energy_counters"]
         return self.async_show_form(
             step_id="confirm_production_migration",
@@ -210,3 +204,40 @@ class Ocean2ConfigFlow(ConfigFlow, domain=DOMAIN):
                 vol.Optional("confirmation", default=""): str,
             }),
         )
+
+    async def _async_apply_production(self, phrase: str) -> str:
+        """Return the migration outcome for the progress dialog."""
+        from .production_migration import (
+            ManualRecoveryRequired, async_apply_production,
+        )
+
+        plan, digest = self._production_review
+        try:
+            await async_apply_production(
+                self.hass, self._legacy, plan, digest, confirmation=phrase
+            )
+        except ManualRecoveryRequired:
+            return "production_migration_rollback_required"
+        except (ValueError, RuntimeError, OSError):
+            return "production_migration_failed"
+        return "production_migration_complete"
+
+    async def async_step_apply_production_migration(self, user_input=None):
+        """Let Home Assistant own the task while confirmation is in progress."""
+        task = self._production_task
+        assert task is not None
+        if not task.done():
+            return self.async_show_progress(
+                step_id="apply_production_migration",
+                progress_action="apply_production_migration",
+                progress_task=task,
+            )
+        return self.async_show_progress_done(next_step_id="production_migration_result")
+
+    async def async_step_production_migration_result(self, user_input=None):
+        """Report the completed migration outcome."""
+        task = self._production_task
+        assert task is not None
+        if task.cancelled():
+            return self.async_abort(reason="migration_cancelled")
+        return self.async_abort(reason=task.result())

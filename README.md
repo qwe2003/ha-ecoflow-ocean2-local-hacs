@@ -7,7 +7,7 @@ integration. Back up Home Assistant before changing an existing installation.
 
 ## Status
 
-Version 0.5.0a5 is a locally built migration candidate. Earlier versions ran
+Version 0.5.0a6 is a locally built migration candidate. Earlier versions ran
 in isolated Home Assistant instances with a simulator. Hardware register
 responses were checked separately with a 30-minute read-only field test.
 Independent energy acceptance remains outstanding.
@@ -19,14 +19,19 @@ accepted on a production installation. Installing it replaces the integration
 with the same domain. Do not install it on production without a maintenance
 window and a fresh verified backup.
 
-The candidate retains the migration-step diagnostics from 0.5.0a4 and
-distinguishes timeouts during TCP connect, identity FC03, and power FC03.
-The timeout labels contain no address, serial number, or response data.
+The confirmed migration displays progress while the device is checked. An
+identity FC03 timeout in this check allows up to two retries, with a
+60-second wait after closing each failed connection. TCP connect and power
+FC03 timeouts, an unexpected identity, and invalid responses stop the check.
+Timeout diagnostics distinguish sending a request, waiting for the Modbus
+TCP header and waiting for the response payload. They omit addresses,
+serial numbers and response data. The migration writes local configuration and energy
+seeds after a complete identity and power sample and a second review.
+Setup takes over the verified connection and uses that first sample.
+
 The TCP connection and each FC03 request have a five-second timeout. Each
 new connection waits one second after identifying the inverter before
-the first power request. These settings match the read-only field test.
-The polling interval remains 60 seconds. The earlier failure cause is
-still unconfirmed.
+the first power request. The runtime polling interval is 60 seconds.
 
 ## HACS
 

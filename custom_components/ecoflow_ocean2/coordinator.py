@@ -53,7 +53,8 @@ class Ocean2Coordinator(DataUpdateCoordinator[dict[str, Union[int, float]]]):
     """Maintain the local Modbus connection and share one snapshot."""
 
     def __init__(
-        self, hass: HomeAssistant, entry: ConfigEntry, client: Client
+        self, hass: HomeAssistant, entry: ConfigEntry, client: Client, *,
+        initial_sample: tuple[dict[str, int | float], float] | None = None,
     ) -> None:
         super().__init__(
             hass,
@@ -63,6 +64,7 @@ class Ocean2Coordinator(DataUpdateCoordinator[dict[str, Union[int, float]]]):
             update_interval=POLL_INTERVAL,
         )
         self._client = client
+        self._initial_sample = initial_sample
         self._store = Store(hass, 1, f"{DOMAIN}.energy.{entry.entry_id}")
         self._energy_floor = entry.data.get(CONF_MIGRATED_ENERGY_FLOOR)
         self._aux = (
@@ -124,9 +126,15 @@ class Ocean2Coordinator(DataUpdateCoordinator[dict[str, Union[int, float]]]):
             if self._closed:
                 raise UpdateFailed("The local OCEAN 2 connection is closed")
             try:
-                data = await self._client.read()
+                if self._initial_sample is None:
+                    data = await self._client.read()
+                    now = monotonic()
+                else:
+                    data, now = self._initial_sample
+                    self._initial_sample = None
+                    if monotonic() - now >= MAX_SAMPLE_AGE:
+                        raise ValueError("The OCEAN 2 preflight sample expired")
                 _validate_sample(data)
-                now = monotonic()
                 totals = self._ledger.update(data, now)
                 await self._store.async_save(dict(totals))
                 data.update(totals)
@@ -155,7 +163,7 @@ class Ocean2Coordinator(DataUpdateCoordinator[dict[str, Union[int, float]]]):
                 if isinstance(err, IdentityError):
                     message = "The device returned a different serial number"
                 elif isinstance(err, ModbusTimeoutError):
-                    raise UpdateFailed(f"Modbus timeout during {err.phase.value}") from None
+                    raise UpdateFailed(f"Modbus timeout during {err.location}") from None
                 raise UpdateFailed(message) from err
             self._clear_sample_expiry()
             remaining = MAX_SAMPLE_AGE - (monotonic() - now)

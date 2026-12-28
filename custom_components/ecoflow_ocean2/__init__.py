@@ -8,7 +8,10 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryError
 
 from .client import Client
-from .const import CONF_SERIAL_NUMBER, CONF_TRANSPORT, DEFAULT_PORT, LOCAL_MODBUS
+from .const import (
+    CONF_SERIAL_NUMBER, CONF_TRANSPORT, DEFAULT_PORT, LOCAL_MODBUS,
+    MIGRATION_PREFLIGHT,
+)
 from .coordinator import Ocean2Coordinator
 
 _LOGGER = logging.getLogger(__name__)
@@ -23,19 +26,30 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             "Use a separate Home Assistant test instance for the local alpha."
         )
 
-    client = Client(
-        entry.data[CONF_HOST],
-        entry.data[CONF_SERIAL_NUMBER],
-        port=entry.data.get(CONF_PORT, DEFAULT_PORT),
-    )
-    coordinator = Ocean2Coordinator(hass, entry, client)
+    preflight = hass.data.pop((MIGRATION_PREFLIGHT, entry.entry_id), None)
+    if preflight is None:
+        client = Client(
+            entry.data[CONF_HOST],
+            entry.data[CONF_SERIAL_NUMBER],
+            port=entry.data.get(CONF_PORT, DEFAULT_PORT),
+        )
+        initial_sample = None
+    else:
+        client, initial_sample = preflight
+    coordinator = None
     try:
+        coordinator = Ocean2Coordinator(
+            hass, entry, client, initial_sample=initial_sample
+        )
         await coordinator.restore_energy()
         await coordinator.async_config_entry_first_refresh()
         entry.runtime_data = coordinator
         await hass.config_entries.async_forward_entry_setups(entry, _PLATFORMS)
     except BaseException:
-        await coordinator.async_close()
+        if coordinator is None:
+            await client.close()
+        else:
+            await coordinator.async_close()
         raise
     return True
 

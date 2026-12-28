@@ -52,6 +52,9 @@
         }
       }
     },
+    "progress": {
+      "apply_production_migration": "Checking the inverter and applying the reviewed migration. An identity read timeout can trigger up to two retries, with at least 60 seconds between attempts."
+    },
     "error": {
       "invalid_host": "Enter an IP address or hostname.",
       "invalid_serial": "Enter the 16-character serial number.",

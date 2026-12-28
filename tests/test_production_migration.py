@@ -1,5 +1,6 @@
 """Verify the cutover transaction against synthetic HA registries and Recorder."""
 
+import asyncio
 import importlib
 from pathlib import Path
 import sys
@@ -245,7 +246,7 @@ class ProductionMigrationTest(unittest.IsolatedAsyncioTestCase):
         self.store.async_save.assert_not_awaited()
 
     async def test_timeout_logs_only_safe_phase_and_stops_before_writing(self):
-        for phase in TimeoutPhase:
+        for phase in (TimeoutPhase.CONNECT, TimeoutPhase.POWER):
             with self.subTest(phase=phase):
                 timeout = migration.ModbusTimeoutError(phase)
                 timeout.args = ("private diagnostic detail",)
@@ -258,7 +259,74 @@ class ProductionMigrationTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(self.entry.data, self.data)
                 self.entries.async_update_entry.assert_not_called()
                 self.store.async_save.assert_not_awaited()
-        self.assertEqual(self.probe.close.await_count, len(TimeoutPhase))
+        self.assertEqual(self.probe.close.await_count, 2)
+
+    async def test_identity_timeout_retries_on_closed_connection_before_writes(self):
+        timeout = migration.ModbusTimeoutError(TimeoutPhase.IDENTITY)
+        sample = {"house": 10, "grid": 10, "solar": 0, "battery_power": 0, "soc": 50}
+        self.probe.read.side_effect = [timeout, sample]
+
+        async def sleep(delay):
+            self.assertEqual(delay, 60)
+            self.probe.close.assert_awaited_once()
+            self.store.async_save.assert_not_awaited()
+            self.entries.async_update_entry.assert_not_called()
+
+        async def activate(entry_id, disabled):
+            client, (first, timestamp) = self.hass.data.pop(
+                (migration.MIGRATION_PREFLIGHT, entry_id)
+            )
+            self.assertIs(client, self.probe)
+            self.assertIs(first, sample)
+            self.assertGreater(timestamp, 0)
+            return await self.set_disabled_by(entry_id, disabled)
+
+        self.entries.async_set_disabled_by.side_effect = activate
+        with patch.object(migration, "sleep", side_effect=sleep) as wait:
+            with self.assertLogs(migration.__name__, level="WARNING") as logs:
+                await self.apply()
+        wait.assert_awaited_once_with(60)
+        self.assertIn("attempt 1 of 3 timed out during identity FC03", logs.output[0])
+        self.assertEqual(self.probe.read.await_count, 2)
+        self.probe.close.assert_awaited_once()
+        self.assertNotIn((migration.MIGRATION_PREFLIGHT, self.entry.entry_id), self.hass.data)
+
+    async def test_repeated_identity_timeout_stops_at_three_attempts(self):
+        timeout = migration.ModbusTimeoutError(TimeoutPhase.IDENTITY)
+        timeout.args = ("private diagnostic detail",)
+        self.probe.read.side_effect = timeout
+        with patch.object(migration, "sleep", new_callable=AsyncMock) as wait:
+            with self.assertLogs(migration.__name__, level="WARNING") as logs:
+                with self.assertRaises(migration.ModbusTimeoutError):
+                    await self.apply()
+        self.assertEqual([call.args for call in wait.await_args_list], [(60,), (60,)])
+        self.assertEqual(self.probe.read.await_count, 3)
+        self.assertEqual(self.probe.close.await_count, 3)
+        self.assertIn("Modbus preflight (ModbusTimeoutError: identity FC03)", logs.output[-1])
+        self.assertNotIn("private diagnostic detail", "\n".join(logs.output))
+        self.store.async_save.assert_not_awaited()
+        self.entries.async_update_entry.assert_not_called()
+
+    async def test_cancelling_retry_wait_stops_without_writes(self):
+        self.probe.read.side_effect = migration.ModbusTimeoutError(TimeoutPhase.IDENTITY)
+        waiting = asyncio.Event()
+
+        async def sleep(_delay):
+            waiting.set()
+            await asyncio.Event().wait()
+
+        with patch.object(migration, "sleep", side_effect=sleep):
+            with self.assertLogs(migration.__name__, level="WARNING"):
+                task = asyncio.create_task(self.apply())
+                await asyncio.wait_for(waiting.wait(), 1)
+                with self.assertRaisesRegex(ValueError, "already in progress"):
+                    await self.apply()
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+        self.probe.read.assert_awaited_once()
+        self.store.async_save.assert_not_awaited()
+        self.entries.async_update_entry.assert_not_called()
 
     async def test_late_setup_failure_restores_disabled_cloud_and_removes_store(self):
         self.modes["fail_load"] = True

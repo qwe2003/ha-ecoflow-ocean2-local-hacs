@@ -39,12 +39,28 @@ class TimeoutPhase(Enum):
     POWER = "power FC03"
 
 
+class ExchangeStage(Enum):
+    """Fixed labels for the pending part of an FC03 exchange."""
+
+    SEND = "request send"
+    HEADER = "waiting for MBAP header"
+    PAYLOAD = "waiting for response payload"
+
+
 class ModbusTimeoutError(asyncio.TimeoutError):
     """The connection or a required FC03 request exceeded its deadline."""
 
-    def __init__(self, phase: TimeoutPhase) -> None:
-        super().__init__(f"Modbus timeout during {phase.value}")
+    def __init__(self, phase: TimeoutPhase, stage: ExchangeStage | None = None) -> None:
         self.phase = phase
+        self.stage = stage
+        super().__init__(f"Modbus timeout during {self.location}")
+
+    @property
+    def location(self) -> str:
+        """Return the safe phase label and, when available, the exchange stage."""
+        if self.stage is None:
+            return self.phase.value
+        return f"{self.phase.value}, {self.stage.value}"
 
 
 class Client:
@@ -72,13 +88,13 @@ class Client:
                         asyncio.open_connection(self._host, self._port), _TIMEOUT
                     )
                     phase = TimeoutPhase.IDENTITY
-                    identity = await self._read_block(*_IDENTITY_BLOCK)
+                    identity = await self._read_block(*_IDENTITY_BLOCK, phase=phase)
                     if identity[:20] != _IDENTITY_PREFIX + self._serial:
                         raise IdentityError("Unexpected inverter identity")
                     await sleep(_IDENTITY_SETTLE_DELAY)
 
                 phase = TimeoutPhase.POWER
-                raw = await self._read_block(*_POWER_BLOCK)
+                raw = await self._read_block(*_POWER_BLOCK, phase=phase)
                 house, grid, solar, battery_power, soc = _POWER.unpack(raw)
                 if not all(map(math.isfinite, (house, grid, solar, battery_power))):
                     raise ModbusError("Non-finite power value")
@@ -91,8 +107,10 @@ class Client:
                     "battery_power": battery_power,
                     "soc": soc,
                 }
-            except asyncio.TimeoutError:
+            except asyncio.TimeoutError as err:
                 await self._close_connection()
+                if isinstance(err, ModbusTimeoutError):
+                    raise
                 raise ModbusTimeoutError(phase) from None
             except (OSError, asyncio.CancelledError):
                 await self._close_connection()
@@ -133,7 +151,9 @@ class Client:
         with suppress(OSError, asyncio.TimeoutError):
             await asyncio.wait_for(writer.wait_closed(), _CLOSE_TIMEOUT)
 
-    async def _read_block(self, address: int, count: int) -> bytes:
+    async def _read_block(
+        self, address: int, count: int, *, phase: TimeoutPhase | None = None
+    ) -> bytes:
         self._transaction = (self._transaction + 1) & 0xFFFF
         byte_count = count * 2
         response_length = 3 + byte_count
@@ -147,10 +167,31 @@ class Client:
             count,
         )
 
-        try:
-            payload = await asyncio.wait_for(
-                self._exchange(request, response_length), _TIMEOUT
+        stage = ExchangeStage.SEND
+
+        async def exchange() -> bytes:
+            nonlocal stage
+            assert self._connection is not None
+            reader, writer = self._connection
+            writer.write(request)
+            await writer.drain()
+            stage = ExchangeStage.HEADER
+            transaction, protocol, length, unit = _HEADER.unpack(
+                await reader.readexactly(_HEADER.size)
             )
+            if (transaction, protocol, unit) != (self._transaction, 0, _UNIT_ID):
+                raise ModbusError("Invalid Modbus TCP header")
+            if length not in (3, response_length):
+                raise ModbusError("Unexpected Modbus response length")
+            stage = ExchangeStage.PAYLOAD
+            return await reader.readexactly(length - 1)
+
+        try:
+            payload = await asyncio.wait_for(exchange(), _TIMEOUT)
+        except asyncio.TimeoutError:
+            if phase is None:
+                raise
+            raise ModbusTimeoutError(phase, stage) from None
         except asyncio.IncompleteReadError as exc:
             raise ModbusError("Incomplete Modbus response") from exc
 
@@ -161,17 +202,3 @@ class Client:
         ):
             raise ModbusError("Invalid FC03 response")
         return payload[2:]
-
-    async def _exchange(self, request: bytes, response_length: int) -> bytes:
-        assert self._connection is not None
-        reader, writer = self._connection
-        writer.write(request)
-        await writer.drain()
-        transaction, protocol, length, unit = _HEADER.unpack(
-            await reader.readexactly(_HEADER.size)
-        )
-        if (transaction, protocol, unit) != (self._transaction, 0, _UNIT_ID):
-            raise ModbusError("Invalid Modbus TCP header")
-        if length not in (3, response_length):
-            raise ModbusError("Unexpected Modbus response length")
-        return await reader.readexactly(length - 1)

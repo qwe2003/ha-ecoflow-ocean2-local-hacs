@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+from asyncio import sleep
 from datetime import datetime, timezone
 import logging
 import re
+from time import monotonic
 
 from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.db_schema import (
@@ -17,14 +19,18 @@ from homeassistant.helpers.storage import Store
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
-from .client import Client, ModbusTimeoutError
-from .const import CONF_MIGRATED_ENERGY_FLOOR, CONF_SERIAL_NUMBER, CONF_TRANSPORT, DOMAIN, LOCAL_MODBUS
+from .client import Client, ModbusTimeoutError, TimeoutPhase
+from .const import (
+    CONF_MIGRATED_ENERGY_FLOOR, CONF_SERIAL_NUMBER, CONF_TRANSPORT, DOMAIN,
+    LOCAL_MODBUS, MIGRATION_PREFLIGHT, POLL_INTERVAL,
+)
 from .production_plan import (
     DEVICE_FIELDS, ENTITY_FIELDS, binding_snapshot, fingerprint, valid_counter, validate_plan,
 )
 
 _INVERSION_PREFIX = "energy_power_battery_inverted_"
 _LOCK = f"{DOMAIN}_production_migration_lock"
+_PREFLIGHT_ATTEMPTS = 3
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -177,12 +183,12 @@ def _store(hass, entry):
 def _log_failure(phase, error):
     detail = type(error).__name__
     if isinstance(error, ModbusTimeoutError):
-        detail += f": {error.phase.value}"
+        detail += f": {error.location}"
     _LOGGER.warning("Production migration stopped during %s (%s)", phase, detail)
 
 
 async def async_preview_production(hass, entry, plan, digest):
-    """Verify live identity, registry and Recorder metadata without writing."""
+    """Verify the entry, registry and Recorder metadata without writing."""
     _check_entry(hass, entry, plan, digest)
     totals = await _verify_recorder(hass, plan)
     if await _store(hass, entry).async_load() is not None:
@@ -191,71 +197,106 @@ async def async_preview_production(hass, entry, plan, digest):
     return totals
 
 
+async def _async_preflight(hass, entry, plan, digest, probe):
+    """Repeat an identity timeout at the normal polling cadence."""
+    for attempt in range(1, _PREFLIGHT_ATTEMPTS + 1):
+        try:
+            return await probe.read(), monotonic()
+        except ModbusTimeoutError as err:
+            if err.phase is not TimeoutPhase.IDENTITY or attempt == _PREFLIGHT_ATTEMPTS:
+                raise
+            await probe.close()
+            delay = POLL_INTERVAL.total_seconds()
+            _LOGGER.warning(
+                "Production Modbus preflight attempt %d of %d timed out during %s. "
+                "Retrying in %g seconds",
+                attempt, _PREFLIGHT_ATTEMPTS, err.location, delay,
+            )
+            await sleep(delay)
+            _check_entry(hass, entry, plan, digest)
+
+
 async def async_apply_production(hass, entry, plan, digest, *, confirmation):
     """Apply the exact reviewed plan only after a separate explicit confirmation."""
     if not isinstance(digest, str) or confirmation != f"MIGRATE {digest}":
         raise ValueError("Explicit production confirmation is required")
     lock = hass.data.setdefault(_LOCK, asyncio.Lock())
+    if lock.locked():
+        raise ValueError("A production migration is already in progress")
     async with lock:
-        phase = "confirmation review"
+        probe = None
+        handoff_key = (MIGRATION_PREFLIGHT, entry.entry_id)
         try:
-            await async_preview_production(hass, entry, plan, digest)
-            phase = "Modbus preflight"
-            target = plan["target"]
-            serial = entry.unique_id
-            probe = Client(target["host"], serial, target["port"])
+            phase = "confirmation review"
             try:
-                await probe.read()
-            finally:
-                await probe.close()
-            phase = "review after Modbus preflight"
-            totals = await async_preview_production(hass, entry, plan, digest)
-        except Exception as err:
-            _log_failure(phase, err)
-            raise
-
-        old_data, old_disabled = dict(entry.data), entry.disabled_by
-        store = _store(hass, entry)
-        entry_changed = False
-        try:
-            phase = "energy store initialization"
-            await store.async_save(totals)
-            phase = "entry review before setup"
-            _check_entry(hass, entry, plan, digest)
-            phase = "local entry setup"
-            entry_changed = True
-            hass.config_entries.async_update_entry(entry, data={
-                CONF_SERIAL_NUMBER: serial, CONF_TRANSPORT: LOCAL_MODBUS,
-                "host": target["host"], "port": target["port"],
-                CONF_MIGRATED_ENERGY_FLOOR: totals,
-            })
-            enabled = await hass.config_entries.async_set_disabled_by(entry.entry_id, None)
-            if not enabled or entry.state.value != "loaded":
-                _LOGGER.warning("Local entry setup ended in state %s", entry.state.value)
-                raise RuntimeError("Local setup failed")
-            phase = "registry check after setup"
-            _check_registry(hass, entry, plan, disabled=False)
-            phase = "energy store check after setup"
-            if await store.async_load() != totals:
-                raise RuntimeError("Local startup did not preserve the counter seeds")
-        except BaseException as err:
-            if not isinstance(err, asyncio.CancelledError):
+                await async_preview_production(hass, entry, plan, digest)
+                phase = "Modbus preflight"
+                target = plan["target"]
+                serial = entry.unique_id
+                probe = Client(target["host"], serial, target["port"])
+                sample = await _async_preflight(hass, entry, plan, digest, probe)
+                phase = "review after Modbus preflight"
+                totals = await async_preview_production(hass, entry, plan, digest)
+            except Exception as err:
                 _log_failure(phase, err)
-            try:
-                if entry_changed:
-                    disabled = await hass.config_entries.async_set_disabled_by(entry.entry_id, old_disabled)
-                    if not disabled or entry.disabled_by != old_disabled or entry.state.value == "loaded":
-                        raise RuntimeError("Could not unload the local entry")
-                    hass.config_entries.async_update_entry(entry, data=old_data)
-                await store.async_remove()
-                if await store.async_load() is not None:
-                    raise RuntimeError("Could not clear the local energy store")
-                if entry_changed:
-                    _check_entry(hass, entry, plan, digest)
-            except Exception as rollback_error:
-                _LOGGER.warning("Production migration rollback did not finish (%s)",
-                                type(rollback_error).__name__)
-                raise ManualRecoveryRequired("Restore the verified archive and previous integration code") from rollback_error
-            if isinstance(err, asyncio.CancelledError):
                 raise
-            raise ProductionMigrationError("The disabled Cloud entry was restored") from err
+
+            hass.data[handoff_key] = (probe, sample)
+            probe = None
+            await _async_commit_production(hass, entry, plan, digest, totals)
+        finally:
+            unclaimed = hass.data.pop(handoff_key, None)
+            if unclaimed is not None:
+                probe, _ = unclaimed
+            if probe is not None:
+                await probe.close()
+
+
+async def _async_commit_production(hass, entry, plan, digest, totals):
+    """Persist the reviewed migration or restore the previously disabled entry."""
+    old_data, old_disabled = dict(entry.data), entry.disabled_by
+    store = _store(hass, entry)
+    entry_changed = False
+    try:
+        phase = "energy store initialization"
+        await store.async_save(totals)
+        phase = "entry review before setup"
+        _check_entry(hass, entry, plan, digest)
+        phase = "local entry setup"
+        entry_changed = True
+        target = plan["target"]
+        hass.config_entries.async_update_entry(entry, data={
+            CONF_SERIAL_NUMBER: entry.unique_id, CONF_TRANSPORT: LOCAL_MODBUS,
+            "host": target["host"], "port": target["port"],
+            CONF_MIGRATED_ENERGY_FLOOR: totals,
+        })
+        enabled = await hass.config_entries.async_set_disabled_by(entry.entry_id, None)
+        if not enabled or entry.state.value != "loaded":
+            _LOGGER.warning("Local entry setup ended in state %s", entry.state.value)
+            raise RuntimeError("Local setup failed")
+        phase = "registry check after setup"
+        _check_registry(hass, entry, plan, disabled=False)
+        phase = "energy store check after setup"
+        if await store.async_load() != totals:
+            raise RuntimeError("Local startup did not preserve the counter seeds")
+    except BaseException as err:
+        if not isinstance(err, asyncio.CancelledError):
+            _log_failure(phase, err)
+        try:
+            if entry_changed:
+                disabled = await hass.config_entries.async_set_disabled_by(entry.entry_id, old_disabled)
+                if not disabled or entry.disabled_by != old_disabled or entry.state.value == "loaded":
+                    raise RuntimeError("Could not unload the local entry")
+                hass.config_entries.async_update_entry(entry, data=old_data)
+            await store.async_remove()
+            if await store.async_load() is not None:
+                raise RuntimeError("Could not clear the local energy store")
+            if entry_changed:
+                _check_entry(hass, entry, plan, digest)
+        except Exception as rollback_error:
+            _LOGGER.warning("Production migration rollback did not finish (%s)",
+                            type(rollback_error).__name__)
+            raise ManualRecoveryRequired("Restore the verified archive and previous integration code") from rollback_error
+        if isinstance(err, asyncio.CancelledError):
+            raise
+        raise ProductionMigrationError("The disabled Cloud entry was restored") from err
