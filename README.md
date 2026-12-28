@@ -16,13 +16,16 @@ production cloud entry.
 
 ## HACS
 
-In a disposable HA instance, open HACS, choose the three-dot menu and
-**Custom repositories**, add
-`https://github.com/qwe2003/ha-ecoflow-ocean2-local-hacs` with category
-**Integration**, then download the integration and restart HA. Add it under
+In Home Assistant 2026.11 and newer, open **Settings → Marketplace → Add
+from link** and enter
+`https://github.com/qwe2003/ha-ecoflow-ocean2-local-hacs`. Connect GitHub
+when prompted. Select the integration, enable prereleases if needed, and
+install in a disposable HA instance. Restart if requested, then use
 **Settings → Devices & services → Add integration**. Use a simulator endpoint
-and its matching 16-character serial for lab tests. HACS may hide prereleases
-until explicitly selected.
+and its matching 16-character serial for lab tests.
+
+On older HA versions, HACS used **Custom repositories** in its three-dot
+menu. This package currently targets the tested HA 2026.12.2 release.
 
 ## Data access
 
