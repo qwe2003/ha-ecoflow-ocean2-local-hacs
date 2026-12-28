@@ -28,6 +28,22 @@
           "house_consumed_energy": "Hausverbrauch"
         }
       },
+      "production_migration": {
+        "title": "Produktive Modbus-Migration prüfen",
+        "description": "Verwende den privaten Plan aus einer geprüften HA-Sicherung und dem zugehörigen Rücknahmearchiv. Der bestehende Cloud-Eintrag muss bereits deaktiviert sein.",
+        "data": {
+          "review_plan": "Privater Prüfplan als JSON",
+          "review_digest": "Geprüfter SHA-256-Fingerabdruck"
+        }
+      },
+      "confirm_production_migration": {
+        "title": "Produktive Modbus-Migration bestätigen",
+        "description": "Der vorhandene Geräteeintrag wird auf {target} umgestellt. Prüfe alle sechs Zählerstände. Die bisherige Integration und das Rücknahmearchiv müssen verfügbar sein. {summary}\n\nGib zur Bestätigung MIGRATE {digest} ein.",
+        "data": {
+          "apply_migration": "Geprüfte produktive Migration ausführen",
+          "confirmation": "Bestätigungstext"
+        }
+      },
       "confirm_migration": {
         "title": "Übernahme prüfen",
         "description": "Der vorhandene Testeintrag wird ersetzt. Die Cloud-Zugangsdaten werden verworfen. Sicherung erforderlich. {summary}",
@@ -40,7 +56,9 @@
       "invalid_host": "Gib eine IP-Adresse oder einen Hostnamen ein.",
       "invalid_serial": "Gib die 16-stellige Seriennummer ein.",
       "invalid_battery_capacity": "Gib eine endliche Batteriekapazität größer als null ein.",
-      "migration_invalid": "Prüfung fehlgeschlagen. Anlage, Registry und Zähler prüfen."
+      "migration_invalid": "Prüfung fehlgeschlagen. Anlage, Registry und Zähler prüfen.",
+      "production_migration_invalid": "Prüfplan, Registry oder Recorder-Zählerstände konnten nicht bestätigt werden.",
+      "production_migration_confirmation": "Gib den oben angezeigten Bestätigungstext vollständig ein."
     },
     "abort": {
       "already_configured": "Dieser OCEAN 2 ist bereits eingerichtet.",
@@ -49,7 +67,10 @@
       "endpoint_configured": "Unter dieser Adresse und diesem Port ist bereits ein lokaler OCEAN 2 eingerichtet.",
       "migration_complete": "Testmigration abgeschlossen.",
       "migration_cancelled": "Abgebrochen.",
-      "migration_failed": "Migration fehlgeschlagen. Eintrag und Sicherung prüfen."
+      "migration_failed": "Migration fehlgeschlagen. Eintrag und Sicherung prüfen.",
+      "production_migration_complete": "Der vorhandene Eintrag verwendet jetzt lokales Modbus.",
+      "production_migration_failed": "Die produktive Migration konnte nicht abgeschlossen werden. Der Cloud-Eintrag bleibt deaktiviert.",
+      "production_migration_rollback_required": "Die automatische Rücknahme konnte nicht abgeschlossen werden. Stelle das geprüfte Archiv und die bisherige Integration wieder her, bevor du den Cloud-Eintrag aktivierst."
     }
   },
   "entity": {

@@ -28,6 +28,22 @@
           "house_consumed_energy": "House consumption"
         }
       },
+      "production_migration": {
+        "title": "Review production Modbus migration",
+        "description": "Use the private plan generated from a verified HA snapshot and its rollback archive. The existing Cloud entry must already be disabled.",
+        "data": {
+          "review_plan": "Private review plan JSON",
+          "review_digest": "Reviewed SHA-256 fingerprint"
+        }
+      },
+      "confirm_production_migration": {
+        "title": "Confirm production Modbus migration",
+        "description": "This changes the existing device entry to {target}. Verify the six starting totals and ensure that the prior integration and rollback archive are available. {summary}\n\nTo proceed, type MIGRATE {digest}.",
+        "data": {
+          "apply_migration": "Apply the reviewed production migration",
+          "confirmation": "Confirmation phrase"
+        }
+      },
       "confirm_migration": {
         "title": "Review migration",
         "description": "The existing test entry will be converted and cloud credentials discarded. A backup is required. {summary}",
@@ -40,7 +56,9 @@
       "invalid_host": "Enter an IP address or hostname.",
       "invalid_serial": "Enter the 16-character serial number.",
       "invalid_battery_capacity": "Enter a finite battery capacity greater than zero.",
-      "migration_invalid": "Check device, registry and totals."
+      "migration_invalid": "Check device, registry and totals.",
+      "production_migration_invalid": "The reviewed plan, registry, or Recorder values could not be verified.",
+      "production_migration_confirmation": "Enter the complete confirmation phrase shown above."
     },
     "abort": {
       "already_configured": "This OCEAN 2 is already configured.",
@@ -49,7 +67,10 @@
       "endpoint_configured": "A local OCEAN 2 is already configured at this address and port.",
       "migration_complete": "Test migration completed.",
       "migration_cancelled": "Cancelled.",
-      "migration_failed": "Migration failed. Check entry and backup."
+      "migration_failed": "Migration failed. Check entry and backup.",
+      "production_migration_complete": "The existing entry now uses local Modbus.",
+      "production_migration_failed": "The production migration could not be completed. The Cloud entry remains disabled.",
+      "production_migration_rollback_required": "Automatic rollback could not finish. Restore the verified archive and previous integration code before enabling the Cloud entry."
     }
   },
   "entity": {

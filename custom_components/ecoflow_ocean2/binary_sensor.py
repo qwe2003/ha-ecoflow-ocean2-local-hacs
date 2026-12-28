@@ -13,7 +13,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import BATTERY_POWER, CONF_SERIAL_NUMBER, DOMAIN, GRID
+from .const import BATTERY_POWER, CONF_MIGRATED_ENERGY_FLOOR, CONF_SERIAL_NUMBER, DOMAIN, GRID
 from .coordinator import Ocean2Coordinator
 
 _BATTERY_CHARGING = BinarySensorEntityDescription(
@@ -31,10 +31,16 @@ async def async_setup_entry(
 ) -> None:
     """Add the existing binary sensor roles using local measurements."""
     serial = entry.data[CONF_SERIAL_NUMBER]
-    async_add_entities(
+    entities = list(
         Ocean2BinarySensor(entry.runtime_data, serial, description)
         for description in (_BATTERY_CHARGING, _GRID_EXPORTING)
     )
+    if CONF_MIGRATED_ENERGY_FLOOR in entry.data:
+        from .legacy_entities import legacy_entities
+        entities.extend(legacy_entities(
+            _hass, entry, {_BATTERY_CHARGING.key, _GRID_EXPORTING.key}, "binary_sensor"
+        ))
+    async_add_entities(entities)
 
 
 class Ocean2BinarySensor(CoordinatorEntity[Ocean2Coordinator], BinarySensorEntity):

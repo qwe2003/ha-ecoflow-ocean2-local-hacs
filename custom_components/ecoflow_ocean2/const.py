@@ -5,6 +5,7 @@ from datetime import timedelta
 DOMAIN = "ecoflow_ocean2"
 CONF_SERIAL_NUMBER = "serial_number"
 CONF_BATTERY_CAPACITY_KWH = "battery_capacity_kwh"
+CONF_MIGRATED_ENERGY_FLOOR = "migrated_energy_floor"
 CONF_TRANSPORT = "transport"
 LOCAL_MODBUS = "local_modbus"
 DEFAULT_PORT = 502

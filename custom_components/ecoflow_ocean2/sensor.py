@@ -24,6 +24,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import (
     CONF_SERIAL_NUMBER,
     DOMAIN,
+    CONF_MIGRATED_ENERGY_FLOOR,
     ESTIMATED_REMAINING_ENERGY,
     GRID,
     HOUSE,
@@ -143,12 +144,16 @@ async def async_setup_entry(
         )
         for key, number in _MODULE_NUMBERS.items()
     }
-    async_add_entities(
+    entities = list(
         Ocean2Sensor(
             coordinator, serial, description, module_info.get(description.key, inverter_info)
         )
         for description in descriptions
     )
+    if CONF_MIGRATED_ENERGY_FLOOR in entry.data:
+        from .legacy_entities import legacy_entities
+        entities.extend(legacy_entities(hass, entry, {d.key for d in descriptions}, "sensor"))
+    async_add_entities(entities)
 
 
 class Ocean2Sensor(CoordinatorEntity[Ocean2Coordinator], SensorEntity):

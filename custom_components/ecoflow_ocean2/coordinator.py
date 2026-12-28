@@ -20,6 +20,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from .client import Client, IdentityError
 from .const import (
     CONF_BATTERY_CAPACITY_KWH,
+    CONF_MIGRATED_ENERGY_FLOOR,
     DOMAIN,
     ESTIMATED_REMAINING_ENERGY,
     MAX_SAMPLE_AGE,
@@ -33,6 +34,7 @@ from .energy import (
     estimate_battery_energy,
     valid_battery_capacity,
 )
+from .production_plan import valid_counter
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -62,6 +64,7 @@ class Ocean2Coordinator(DataUpdateCoordinator[dict[str, Union[int, float]]]):
         )
         self._client = client
         self._store = Store(hass, 1, f"{DOMAIN}.energy.{entry.entry_id}")
+        self._energy_floor = entry.data.get(CONF_MIGRATED_ENERGY_FLOOR)
         self._aux = (
             entry.data.get("lab_auxiliary", False)
             and entry.data.get(CONF_HOST) == "127.0.0.1"
@@ -79,6 +82,12 @@ class Ocean2Coordinator(DataUpdateCoordinator[dict[str, Union[int, float]]]):
         saved = await self._store.async_load()
         if saved is not None and set(saved) != set(ENERGY_KEYS):
             raise ValueError("Incomplete energy counters")
+        if self._energy_floor is not None and (
+            saved is None or set(self._energy_floor) != set(ENERGY_KEYS)
+            or any(not valid_counter(saved[key]) or not valid_counter(self._energy_floor[key])
+                   or saved[key] < self._energy_floor[key] for key in ENERGY_KEYS)
+        ):
+            raise ValueError("Migrated energy counters are missing or below their reviewed starting values")
         self._ledger = EnergyLedger(saved or {})
 
     @property

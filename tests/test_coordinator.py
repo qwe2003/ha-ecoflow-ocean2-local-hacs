@@ -97,6 +97,18 @@ class Ocean2CoordinatorTest(unittest.IsolatedAsyncioTestCase):
         coordinator = await self.setup_coordinator()
         coordinator.data = await coordinator._async_update_data()
         self.assertEqual(coordinator.current_value("soc"), 25)
+
+    async def test_migrated_counters_fail_closed_below_reviewed_floor(self):
+        baseline = {key: 100.0 for key in coordinator_module.ENERGY_KEYS}
+        with self.assertRaisesRegex(ValueError, "reviewed starting values"):
+            await self.setup_coordinator(migrated_energy_floor=baseline)
+        self.store.async_load.return_value = {key: 10.0 for key in baseline}
+        with self.assertRaisesRegex(ValueError, "reviewed starting values"):
+            await self.setup_coordinator(migrated_energy_floor=baseline)
+        self.store.async_load.return_value = {key: 110.0 for key in baseline}
+        coordinator = await self.setup_coordinator(migrated_energy_floor=baseline)
+        coordinator.data = await coordinator._async_update_data()
+        self.assertTrue(all(coordinator.current_value(key) == 110.0 for key in baseline))
         self.assertNotIn(_ESTIMATE, coordinator.data)
 
     async def test_expiry_counts_from_modbus_read_and_notifies_listeners(self):

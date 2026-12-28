@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ipaddress import ip_address
+import json
 import re
 from typing import Any
 
@@ -10,6 +11,7 @@ import voluptuous as vol
 
 from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
 from homeassistant.const import CONF_HOST, CONF_PORT
+from homeassistant.helpers import selector
 
 from .energy import ENERGY_KEYS, valid_battery_capacity
 from .migration import async_migrate_local
@@ -45,8 +47,14 @@ class Ocean2ConfigFlow(ConfigFlow, domain=DOMAIN):
         """Validate the form without opening a device connection."""
         entries = self.hass.config_entries.async_entries(DOMAIN)
         if len(entries) == 1 and entries[0].disabled_by and "device_sn" in entries[0].data:
-            self._legacy = entries[0]
-            return await self.async_step_migration()
+            candidate = entries[0]
+            serial = candidate.data["device_sn"]
+            if isinstance(serial, str) and serial.startswith("LAB"):
+                self._legacy = candidate
+                return await self.async_step_migration()
+            if candidate.disabled_by == "user":
+                self._legacy = candidate
+                return await self.async_step_production_migration()
         if any(entry.data.get(CONF_TRANSPORT) != LOCAL_MODBUS for entry in entries):
             return self.async_abort(reason="cloud_entry_present")
 
@@ -133,4 +141,72 @@ class Ocean2ConfigFlow(ConfigFlow, domain=DOMAIN):
                 f"{key} = {value} kWh" for key, value in self._args[-1].items()
             )},
             data_schema=vol.Schema({vol.Required("confirm", default=False): bool}),
+        )
+
+    async def async_step_production_migration(self, user_input=None):
+        """Review the private JSON plan against the disabled Cloud entry."""
+        from .production_migration import async_preview_production
+
+        errors = {}
+        if user_input is not None:
+            try:
+                plan = json.loads(user_input["review_plan"])
+                digest = user_input["review_digest"].strip()
+                await async_preview_production(self.hass, self._legacy, plan, digest)
+            except (ValueError, RuntimeError, OSError):
+                errors["base"] = "production_migration_invalid"
+            else:
+                self._production_review = (plan, digest)
+                return await self.async_step_confirm_production_migration()
+        return self.async_show_form(
+            step_id="production_migration",
+            errors=errors,
+            data_schema=vol.Schema({
+                vol.Required("review_plan"): selector.TextSelector(
+                    selector.TextSelectorConfig(multiline=True)
+                ),
+                vol.Required("review_digest"): str,
+            }),
+        )
+
+    async def async_step_confirm_production_migration(self, user_input=None):
+        """Apply only the plan explicitly confirmed for the current entry."""
+        from .production_migration import (
+            ManualRecoveryRequired, async_apply_production,
+        )
+
+        plan, digest = self._production_review
+        errors = {}
+        if user_input is not None:
+            if not user_input["apply_migration"]:
+                return self.async_abort(reason="migration_cancelled")
+            phrase = user_input["confirmation"].strip()
+            if phrase != f"MIGRATE {digest}":
+                errors["confirmation"] = "production_migration_confirmation"
+            else:
+                try:
+                    await async_apply_production(
+                        self.hass, self._legacy, plan, digest, confirmation=phrase
+                    )
+                except ManualRecoveryRequired:
+                    return self.async_abort(reason="production_migration_rollback_required")
+                except (ValueError, RuntimeError, OSError):
+                    return self.async_abort(reason="production_migration_failed")
+                return self.async_abort(reason="production_migration_complete")
+        counters = plan["initial_energy_counters"]
+        return self.async_show_form(
+            step_id="confirm_production_migration",
+            errors=errors,
+            description_placeholders={
+                "target": f"{plan['target']['host']}:{plan['target']['port']}",
+                "digest": digest,
+                "summary": ", ".join(
+                    f"{counter['entity_id']} = {counter['initial_kwh']} kWh"
+                    for counter in counters.values()
+                ),
+            },
+            data_schema=vol.Schema({
+                vol.Required("apply_migration", default=False): bool,
+                vol.Optional("confirmation", default=""): str,
+            }),
         )

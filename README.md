@@ -7,12 +7,17 @@ integration. Back up Home Assistant before changing an existing installation.
 
 ## Status
 
-Version 0.4.1a2 is an isolated-lab alpha. The local reader and HA integration
-have been tested with a simulator. A short read-only hardware test established
-that the system register block responds. Production migration and independent
-energy acceptance remain incomplete. The migration wizard accepts only LAB
-serial numbers and loopback endpoints. Do not install this alpha over a
-production cloud entry.
+Version 0.5.0a1 is an experimental migration prerelease. The local reader
+and migration are tested with a simulator in isolated Home Assistant
+instances. Hardware register responses were checked separately with a
+30-minute read-only test. Independent energy acceptance remains outstanding.
+
+The migration requires an offline snapshot, a verified rollback archive,
+a matching review plan and explicit confirmation in the HA flow. Unsupported
+legacy measurements remain unavailable. This prerelease has not been
+accepted on a production installation. Installing it replaces the integration
+with the same domain. Do not install it on production without a maintenance
+window and a fresh verified backup.
 
 ## HACS
 
