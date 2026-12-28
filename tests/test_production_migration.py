@@ -232,9 +232,12 @@ class ProductionMigrationTest(unittest.IsolatedAsyncioTestCase):
         self.store.async_save.assert_not_awaited()
 
     async def test_failed_identity_probe_keeps_cloud_entry_and_storage_untouched(self):
-        self.probe.read.side_effect = OSError("synthetic identity failure")
-        with self.assertRaises(OSError):
-            await self.apply()
+        self.probe.read.side_effect = OSError("private diagnostic detail")
+        with self.assertLogs(migration.__name__, level="WARNING") as logs:
+            with self.assertRaises(OSError):
+                await self.apply()
+        self.assertIn("Modbus preflight (OSError)", logs.output[0])
+        self.assertNotIn("private diagnostic detail", "\n".join(logs.output))
         self.probe.close.assert_awaited_once()
         self.assertEqual(self.entry.data, self.data)
         self.entries.async_update_entry.assert_not_called()
@@ -242,8 +245,10 @@ class ProductionMigrationTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_late_setup_failure_restores_disabled_cloud_and_removes_store(self):
         self.modes["fail_load"] = True
-        with self.assertRaisesRegex(migration.ProductionMigrationError, "Cloud entry was restored"):
-            await self.apply()
+        with self.assertLogs(migration.__name__, level="WARNING") as logs:
+            with self.assertRaisesRegex(migration.ProductionMigrationError, "Cloud entry was restored"):
+                await self.apply()
+        self.assertIn("local entry setup (RuntimeError)", "\n".join(logs.output))
         self.assertEqual(self.entry.data, self.data)
         self.assertEqual(self.entry.disabled_by, "user")
         self.assertIsNone(self.stored)

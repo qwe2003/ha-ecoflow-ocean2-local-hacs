@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+import logging
 import re
 
 from homeassistant.components.recorder import get_instance
@@ -24,6 +25,7 @@ from .production_plan import (
 
 _INVERSION_PREFIX = "energy_power_battery_inverted_"
 _LOCK = f"{DOMAIN}_production_migration_lock"
+_LOGGER = logging.getLogger(__name__)
 
 
 class ProductionMigrationError(RuntimeError):
@@ -188,22 +190,32 @@ async def async_apply_production(hass, entry, plan, digest, *, confirmation):
         raise ValueError("Explicit production confirmation is required")
     lock = hass.data.setdefault(_LOCK, asyncio.Lock())
     async with lock:
-        await async_preview_production(hass, entry, plan, digest)
-        target = plan["target"]
-        serial = entry.unique_id
-        probe = Client(target["host"], serial, target["port"])
+        phase = "confirmation review"
         try:
-            await probe.read()
-        finally:
-            await probe.close()
-        totals = await async_preview_production(hass, entry, plan, digest)
+            await async_preview_production(hass, entry, plan, digest)
+            phase = "Modbus preflight"
+            target = plan["target"]
+            serial = entry.unique_id
+            probe = Client(target["host"], serial, target["port"])
+            try:
+                await probe.read()
+            finally:
+                await probe.close()
+            phase = "review after Modbus preflight"
+            totals = await async_preview_production(hass, entry, plan, digest)
+        except Exception as err:
+            _LOGGER.warning("Production migration stopped during %s (%s)", phase, type(err).__name__)
+            raise
 
         old_data, old_disabled = dict(entry.data), entry.disabled_by
         store = _store(hass, entry)
         entry_changed = False
         try:
+            phase = "energy store initialization"
             await store.async_save(totals)
+            phase = "entry review before setup"
             _check_entry(hass, entry, plan, digest)
+            phase = "local entry setup"
             entry_changed = True
             hass.config_entries.async_update_entry(entry, data={
                 CONF_SERIAL_NUMBER: serial, CONF_TRANSPORT: LOCAL_MODBUS,
@@ -212,11 +224,16 @@ async def async_apply_production(hass, entry, plan, digest, *, confirmation):
             })
             enabled = await hass.config_entries.async_set_disabled_by(entry.entry_id, None)
             if not enabled or entry.state.value != "loaded":
+                _LOGGER.warning("Local entry setup ended in state %s", entry.state.value)
                 raise RuntimeError("Local setup failed")
+            phase = "registry check after setup"
             _check_registry(hass, entry, plan, disabled=False)
+            phase = "energy store check after setup"
             if await store.async_load() != totals:
                 raise RuntimeError("Local startup did not preserve the counter seeds")
         except BaseException as err:
+            if not isinstance(err, asyncio.CancelledError):
+                _LOGGER.warning("Production migration stopped during %s (%s)", phase, type(err).__name__)
             try:
                 if entry_changed:
                     disabled = await hass.config_entries.async_set_disabled_by(entry.entry_id, old_disabled)
@@ -229,6 +246,8 @@ async def async_apply_production(hass, entry, plan, digest, *, confirmation):
                 if entry_changed:
                     _check_entry(hass, entry, plan, digest)
             except Exception as rollback_error:
+                _LOGGER.warning("Production migration rollback did not finish (%s)",
+                                type(rollback_error).__name__)
                 raise ManualRecoveryRequired("Restore the verified archive and previous integration code") from rollback_error
             if isinstance(err, asyncio.CancelledError):
                 raise

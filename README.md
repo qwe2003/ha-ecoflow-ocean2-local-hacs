@@ -7,7 +7,7 @@ integration. Back up Home Assistant before changing an existing installation.
 
 ## Status
 
-Version 0.5.0a3 is an experimental migration prerelease. The local reader
+Version 0.5.0a4 is an experimental migration prerelease. The local reader
 and migration are tested with a simulator in isolated Home Assistant
 instances. Hardware register responses were checked separately with a
 30-minute read-only test. Independent energy acceptance remains outstanding.
@@ -18,6 +18,11 @@ counters. Unsupported legacy measurements remain unavailable. This prerelease ha
 accepted on a production installation. Installing it replaces the integration
 with the same domain. Do not install it on production without a maintenance
 window and a fresh verified backup.
+
+Version 0.5.0a4 records which migration step failed and the exception type.
+The messages omit credentials, device identity, counter values, and raw
+responses. Modbus request timing, timeouts, and rollback behavior match
+0.5.0a3.
 
 ## HACS
 
