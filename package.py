@@ -11,6 +11,7 @@ files = ["__init__.py", "energy.py", "migration.py", "binary_sensor.py", "client
          "sensor.py", "manifest.json", "strings.json", "translations/de.json", "translations/en.json",
          "brand/icon.png"]
 with ZipFile(f"ecoflow_ocean2-{manifest['version']}.zip", "w", ZIP_DEFLATED) as archive:
+    archive.write("LICENSE")
     for name in files:
         path = root / name
         if path.suffix == ".png":

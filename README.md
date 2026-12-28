@@ -7,7 +7,7 @@ integration. Back up Home Assistant before changing an existing installation.
 
 ## Status
 
-Version 0.4.1a1 is an isolated-lab alpha. The local reader and HA integration
+Version 0.4.1a2 is an isolated-lab alpha. The local reader and HA integration
 have been tested with a simulator. A short read-only hardware test established
 that the system register block responds. Production migration and independent
 energy acceptance remain incomplete. The migration wizard accepts only LAB

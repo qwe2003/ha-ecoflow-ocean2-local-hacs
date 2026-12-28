@@ -21,6 +21,7 @@ def validate(root):
     files = {path.relative_to(root).as_posix(): path.read_bytes()
              for path in component.rglob("*")
              if path.is_file() and "__pycache__" not in path.parts and path.suffix in {".py", ".json", ".png"}}
+    files["LICENSE"] = (root / "LICENSE").read_bytes()
     with ZipFile(archive_path) as archive:
         names = [entry.filename for entry in archive.infolist() if not entry.is_dir()]
         if len(names) != len(set(names)) or set(names) != set(files):

@@ -25,14 +25,16 @@ class ReleaseValidationTest(unittest.TestCase):
         (component / "manifest.json").write_text(json.dumps(manifest))
         (component / "__init__.py").write_text("# test\n")
         (self.root / "hacs.json").write_text('{"name": "Test"}')
+        (self.root / "LICENSE").write_text("Test license")
         self.archive = self.root / "ecoflow_ocean2-1.0.0a1.zip"
         with ZipFile(self.archive, "w") as archive:
+            archive.write(self.root / "LICENSE", "LICENSE")
             for path in component.iterdir():
                 archive.write(path, path.relative_to(self.root).as_posix())
         self.component = component
 
     def test_valid(self):
-        self.assertEqual(release.validate(self.root)["files"], 2)
+        self.assertEqual(release.validate(self.root)["files"], 3)
 
     def test_changed_source_rejected(self):
         (self.component / "__init__.py").write_text("# changed\n")
